@@ -1,25 +1,24 @@
-**MST2 BAP Sound Fixer** displays live vehicle parameters and factory instrument-cluster icons on a **PQ (MaxiDOT)** cluster from an **MIB2** head unit (Composition Media) directly inside the factory **SOUND** menu via BAP. It installs from a USB stick through Toolbox — no console/SSH or external CAN bridge required.
+**MST2 BAP Sound Fixer** outputs live vehicle parameters and factory cluster icons to the central screen of a **PQ (MaxiDOT)** cluster from an **MIB2 Technisat/Preh** head unit, directly in the factory **SOUND** menu via BAP. Installs from USB/SD via Toolbox.
 
-Field-tested in a real car: **SEAT Altea Freetrack 2012 (PQ35)** + **MIB2 Composition Media** (firmware `MST2_EU_SE_ZR_P0479T`, PQ cluster, 12-button multi-function steering wheel).
+Tested in a real car: **SEAT Altea Freetrack 2012 (PQ35)** + **MIB2 Composition Media** (firmware `MST2_EU_SE_PQ_P0478T+ HMI от MST2_EU_SE_ZR_P0479T`, 12-button multi-function steering wheel).
 
-### What's new in this release
-- **Factory cluster icons in parameter lines**: an icon replaces the long label prefix (for example a consumption icon instead of the average-consumption label — icon + value directly). Choose icons in the GUI; **«Без значка» ("No icon")** restores the normal text labels (`Ср: 14.5 л/100` / `Avg: ... l/100`, `Запас:`/`Range:`, `Снаружи:`/`Out:`).
-- **Smooth icons everywhere in the GUI**: icons were cropped from real cluster display photos and gently smoothed — shown on the mockup, on the line icon chips and in the 31-icon picker dialog.
-- **Smooth MaxiDOT mockup** rendered with an instrument-style condensed font.
-- Field-proven core on the car: compact consumption format, "Не исполн." ("Not playing") when the audio source is removed, plain RDS RadioText on FM radio, station name + frequency on radio, up to 3 pages switched by a long press of a steering-wheel key (default key code `44`), automatic clearing of the "Навигация SEAT" placeholder without CarScanner.
+![MST2 BAP Sound Fixer](https://raw.githubusercontent.com/madd099/MST2-BAP-Sound-Fixer/main/screenshots/01_main_window.png)
 
-### Release files (Assets)
-- **`MST2BAPSoundFixer.exe`** — self-contained Windows application (single file, no companion files required). **Note: the GUI interface is in Russian.** Configure your lines and icons, then click **«Собрать патч» ("Build patch")**.
-- **`mib-patch.zip`** — ready-to-flash patch with a clean default configuration (debug logging is off by default).
-- **`SHA256SUMS.txt`** — SHA-256 checksums of `exe` and `zip`.
+### Features
+- Live parameters in the SOUND menu lines: oil temperature, range, outside temperature, vehicle speed, steering wheel angle, engine RPM, average consumption, trip distance and trip time, "Сейчас играет" / track and artist from radio (RDS).
+- **Factory cluster icons in parameter lines** (`F7EA` consumption, `F7E9` fuel pump, `F7F1` snowflake, etc.): the icon replaces the label prefix; clicking **«Без значка» ("No icon")** restores the text label.
+- Up to **3 pages** switched by a long press of a steering wheel button (`mp_key=44` by default).
+- **«Не исполн.» ("Not playing")** when the audio source is removed; **FM RDS RadioText**; automatic 5F fault-code clearing once per boot (removes the "Навигация SEAT/VW/Skoda" placeholder on converted units — **needed so the sound menu works on converted units (PQ conversions or ZR HMI on a PQ unit)**).
 
-### Installation
-1. Extract **`mib-patch.zip`** (or the zip built in the GUI) into the **root directory of your Toolbox USB stick** — `toolbox.sh` must sit directly in the root, not inside a subfolder.
-2. Insert the stick into the car and open **MIB STD2 Toolbox → Tools → Run toolbox.sh script**.
-3. On a fresh install or jar update an **Install** screen appears with automatic reboot in 5 seconds: **do not remove the USB/SD stick and do not press BACK** until the unit restarts. Re-running the script to change only line settings prints **`NO REBOOT NEEDED!`** — settings are applied live in ~2 seconds without rebooting.
+### Installation (quick start)
+1. Extract **`mib-patch.zip`** from the `release/` folder (or a zip built in `MST2BAPSoundFixer.exe` via «Собрать патч») into the **root directory of a Toolbox USB/SD card**.
+2. In the head unit open **MIB STD2 Toolbox → Tools → Run toolbox.sh script**.
+3. On the **Install** screen do not remove the USB/SD card and do not press BACK — the unit reboots by itself after 5 seconds.
 
-> Windows SmartScreen on first `.exe` launch: click **«Подробнее» ("More info") → «Выполнить в любом случае» ("Run anyway")**.
-> **Disclaimer:** tested on one specific setup (SEAT PQ35 + MIB2 Composition Media with the stated firmware and a PQ cluster). Operation on other head units, firmware versions or non-PQ clusters is not guaranteed — use at your own risk. Logs are written only to the `Diag/` folder on the USB stick.
+> **Note:** tested on one specific combination (SEAT PQ35 + **MIB2 Composition Media**, firmware `MST2_EU_SE_PQ_P0478T+ HMI от MST2_EU_SE_ZR_P0479T`).
+> Operation with other head units, firmware versions or non-PQ clusters is not guaranteed — use at your own risk.
+
+> `MST2BAPSoundFixer.exe` GUI is in Russian (click «Собрать патч» to build a patch zip).
 
 <details>
 <summary>SHA-256 checksums</summary>
