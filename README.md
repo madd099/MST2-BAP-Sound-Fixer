@@ -1,6 +1,6 @@
 # MST2 BAP Sound Fixer
 
-Вывод живых параметров автомобиля и штатных значков на центральный экран приборки **PQ (MaxiDOT)** из магнитолы **MIB2** (Composition Media) прямо в штатном меню **SOUND** через BAP. Установка с USB-флешки через Toolbox — без консоли/SSH и внешних CAN-адаптеров.
+Вывод живых параметров автомобиля и штатных значков на центральный экран приборки **PQ (MaxiDOT)** из магнитолы **MIB2** (Composition Media) прямо в штатном меню **SOUND** через BAP. Установка с USB/SD через Toolbox.
 
 Проверено в реальной машине: **SEAT Altea Freetrack 2012 (PQ35)** + **MIB2 Composition Media** (прошивка `MST2_EU_SE_PQ_P0478T+ HMI от MST2_EU_SE_ZR_P0479T`, 12-кнопочный мультируль).
 
@@ -38,7 +38,7 @@
 ## English
 
 ### Features
-- Live vehicle parameters and factory cluster icons in the **SOUND** menu lines on a **PQ (MaxiDOT)** cluster from an **MIB2** head unit (Composition Media) via BAP — installed from USB through Toolbox without SSH or CAN bridges.
+- Live vehicle parameters and factory cluster icons in the **SOUND** menu lines on a **PQ (MaxiDOT)** cluster from an **MIB2** head unit (Composition Media) via BAP — installed from USB/SD through Toolbox.
 - Field-proven compact consumption format, "Не исполн." ("Not playing") on source removal, FM **RDS RadioText**, up to **3 pages** on a long steering-wheel key press (`mp_key=44`), and once-per-boot **5F DTC clearing** (needed sound menu not working (pq converts or zr hmi it pq unit)
 - `MST2BAPSoundFixer.exe` is in Russian (click «Собрать патч» to build a patch zip).
 
