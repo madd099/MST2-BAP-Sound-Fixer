@@ -30,7 +30,8 @@
 
 Полные описания релиза: `release/RELEASE_DESCRIPTION.md` (RU), `release/RELEASE_DESCRIPTION_EN.md` (EN), `release/RELEASE_DESCRIPTION_RU_EN.md` (RU+EN). Контрольные суммы — `release/SHA256SUMS.txt`.
 
-> Инструмент проверен на одной конкретной связке (SEAT PQ35 + MIB2 Composition Media `MST2_EU_SE_ZR_P0479T` + приборка PQ). Для других магнитол, прошивок или не-PQ приборок работа не гарантируется — на свой риск.
+> Инструмент проверен на одной конкретной связке (SEAT PQ35 + **MIB2 Composition Media** (прошивка `MST2_EU_SE_PQ_P0478T+ HMI от MST2_EU_SE_ZR_P0479T`).
+> Для других магнитол, прошивок или не-PQ приборок работа не гарантируется — на свой риск.
 
 ---
 
