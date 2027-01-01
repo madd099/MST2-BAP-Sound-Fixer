@@ -8,6 +8,22 @@
 
 ---
 
+## Скриншоты / Screenshots
+
+| Главное окно (Экран 1 с значками) | Выбор значка (31 + «Без значка») |
+|---|---|
+| ![Главное окно](screenshots/01_main_window.png) | ![Пикер значков](screenshots/02_icon_picker.png) |
+
+| Экран 2 (нота на треке) | «Без значка» — текстовые подписи |
+|---|---|
+| ![Экран 2 с иконками](screenshots/03_page2_icons_track_note.png) | ![Без значка](screenshots/04_bez_znachka_text_labels.png) |
+
+| Мокап крупно | Настройки строк и значков |
+|---|---|
+| ![Мокап](screenshots/05_mockup_closeup.png) | ![Настройки строк](screenshots/06_settings_section_closeup.png) |
+
+---
+
 ## Русский
 
 ### Возможности
