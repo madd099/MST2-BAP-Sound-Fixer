@@ -21,8 +21,8 @@
 - **Штатные значки приборки в строках** (`F7EA` расход, `F7E9` заправка, `F7F1` снежинка и др.): значок заменяет подпись, кнопка «Без значка» возвращает обычную подпись.
 - До **3 страниц** по длинному нажатию клавиши руля (`mp_key=44` по умолчанию).
 - **«Не исполн.»** при вынутом источнике; **RDS RadioText** на FM; авто-сброс ошибок блока 5F один раз за загрузку (убирает заглушку «Навигация SEAT/VW/Skoda» для конвертировнных юнитов).
-- Чистый установщик `toolbox.sh`: ASCII на экране GEM, Block A с авто-ребутом через 5 с при смене jar и Block B `NO REBOOT NEEDED!` при смене только настроек. Отладочный лог (`param_debug`) выключен по умолчанию.
 
+- 
 ### Установка (кратко)
 1. Распакуйте **`mib-patch.zip`** из папки `release/` (или zip, собранный в `MST2BAPSoundFixer.exe` кнопкой «Собрать патч») в **корень USB-флешки с Toolbox**.
 2. В магнитоле: **MIB STD2 Toolbox → Tools → Run toolbox.sh script**.
@@ -40,7 +40,6 @@
 ### Features
 - Live vehicle parameters and factory cluster icons in the **SOUND** menu lines on a **PQ (MaxiDOT)** cluster from an **MIB2** head unit (Composition Media) via BAP — installed from USB through Toolbox without SSH or CAN bridges.
 - Field-proven compact consumption format, "Не исполн." ("Not playing") on source removal, FM **RDS RadioText**, up to **3 pages** on a long steering-wheel key press (`mp_key=44`), and once-per-boot **5F DTC clearing** (needed sound menu not working (pq converts or zr hmi it pq unit)
-- Clean `toolbox.sh` installer: pure ASCII GEM screen, Block A auto-reboot after 5 s on jar change and Block B `NO REBOOT NEEDED!` for config-only updates. Debug logging (`param_debug`) is off by default.
 - `MST2BAPSoundFixer.exe` is in Russian (click «Собрать патч» to build a patch zip).
 
 Release notes: `release/RELEASE_DESCRIPTION_EN.md` (English), `release/RELEASE_DESCRIPTION.md` (Russian), `release/RELEASE_DESCRIPTION_RU_EN.md` (both). Checksums: `release/SHA256SUMS.txt`.
