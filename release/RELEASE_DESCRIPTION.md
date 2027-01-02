@@ -33,7 +33,7 @@
 - Чистый `toolbox.sh`: ASCII на экране GEM, Block A с авто-ребутом через 5 с при смене jar и Block B `NO REBOOT NEEDED!` при смене только конфига. Отладочный лог выключен по умолчанию.
 
 ### Установка (кратко)
-1. Распакуйте **`mib-patch.zip`** в **корень USB-флешки с Toolbox** (или соберите свой zip в `MST2BAPSoundFixer.exe` кнопкой «Собрать патч»).
+1. Распакуйте готовый **`mib-patch.zip`** в **корень USB-флешки с Toolbox** (или соберите свой zip в `MST2BAPSoundFixer.exe` кнопкой «Собрать патч»).
 2. В магнитоле: **MIB STD2 Toolbox → Tools → Run toolbox.sh script**.
 3. На экране **Install** не вынимайте флешку/SD и не жмите BACK — магнитола перезагрузится сама через 5 с.
 
