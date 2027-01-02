@@ -57,6 +57,7 @@ public final class ClusterConfig {
     private int phoneOpState;
     private String[] phoneLines;
     private int mpEnable = 0;
+    private int smartRadio = 0;
     private int paramDebug = 0;
     private int mpLogKeys = 0;
     private int mpKey2 = 0;
@@ -260,6 +261,7 @@ public final class ClusterConfig {
         String line4S = null, qiS = null, infoS = null, navOpS = null, srcTypeS = null, srcRefS = null, autoTestS = null;
         String phoneEnS = null, phoneOpS = null, dpWatchS = null, lsgProbeS = null, lsgSetHmiS = null, wireLayoutS = null, fsgHandleS = null;
         String[] plS = new String[4];
+        String smartRadS = null;
         String mpEnS = null, mpKeyS = null, mpModeS = null, paramDbgS = null, mpLogKS = null, mpKey2S = null, mpKeysListS = null, mpRulesS = null, slogReaderS = null, steerScaleS = null, rpmScaleS = null;
         String[] page2S = new String[3];
         String[] page3S = new String[3];
@@ -337,6 +339,8 @@ public final class ClusterConfig {
                     plS[2] = val;
                 } else if (key.equals("phone_line4")) {
                     plS[3] = val;
+                } else if (key.equals("smart_radio")) {
+                    smartRadS = val;
                 } else if (key.equals("mp_enable")) {
                     mpEnS = val;
                 } else if (key.equals("mp_key")) {
@@ -403,6 +407,7 @@ public final class ClusterConfig {
         }
         res.fsgHandle = parseIntOr(fsgHandleS, 0);
         res.mpEnable = parseIntOr(mpEnS, 0);
+        res.smartRadio = parseIntOr(smartRadS, 0);
         res.paramDebug = parseIntOr(paramDbgS, 0);
         res.mpLogKeys = parseIntOr(mpLogKS, 0);
         res.mpKey2 = parseIntOr(mpKey2S, 0);
@@ -496,6 +501,8 @@ public final class ClusterConfig {
     public int getMpLogKeys() {
         return this.mpLogKeys;
     }
+
+    public boolean isSmartRadio() { return this.smartRadio != 0; }
 
     public int getMpPages() { return this.mpPages; }
 

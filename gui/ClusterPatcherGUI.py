@@ -61,15 +61,26 @@ SOURCES = [
     ("Средний расход (долгосрочный)", "cons2"),
     ("Пробег поездки", "trip_dist"),
     ("Время поездки", "trip_time"),
+    ("Температура ОЖ", "coolant"),
+    ("Наддув турбины", "boost"),
+    ("Напряжение бортсети", "volt"),
+    ("Давление во впуске (абс.)", "map"),
     ("Сейчас играет", "stock"),
     ("Название трека", "title"),
     ("Исполнитель", "artist"),
     ("Исполнитель+трек", "track"),
     ("Пустая строка", "empty"),
     (CUSTOM_LABEL, "text:"),
+    ("Нагрузка генератора (DFM)", "dfm"),
+    ("Мощность двигателя (CAN)", "power"),
+    ("Момент на валу (CAN)", "torque"),
+    ("Поперечное ускорение G (CAN)", "latg"),
+    ("Температура масла из CAN", "oilcan"),
+    ("Обороты двигателя из CAN", "rpmcan"),
 ]
 SRC_LABELS = [s[0] for s in SOURCES]
 LABEL_TO_TOKEN = dict((lbl, tok) for lbl, tok in SOURCES if tok != "text:")
+TOKEN_TO_LABEL = dict((tok, lbl) for lbl, tok in SOURCES if tok != "text:")
 
 LABEL_LANGS = [("Русские (ru)", "ru"), ("Латиницей (latin)", "latin")]
 
@@ -185,6 +196,290 @@ def icon_from_ic_token(tok):
     return hx if hx in CI.BITMAPS else ""
 
 
+def _u8_hex(s):
+    return (s or "").encode("utf-8").hex()
+
+
+def _unhex_u8(h):
+    try:
+        if len(h) % 2 != 0 or any(ch not in "0123456789abcdefABCDEF" for ch in h):
+            return ""
+        return bytes.fromhex(h).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _lit_tok(s):
+    return "t:" + _u8_hex(s)
+
+
+def _val_tok(tok):
+    return "v:" + _u8_hex(tok)
+
+
+def _split_hex_pair(tok, prefix):
+    """Parses '<prefix><hex1>:<hex2>' (no prefix char check on hex content beyond hex chars)."""
+    if not tok or not tok.startswith(prefix):
+        return None
+    rest = tok[len(prefix):]
+    c2 = rest.find(":")
+    if c2 < 0:
+        return None
+    return rest[:c2], rest[c2 + 1:]
+
+
+UNIT_SUFFIXES = (" л/100", " l/100", " км/ч", " km/h", " °C", " км", " km", " бар", " bar",
+                 " В", " V", " мин", " min", "°C", "°", " об/мин", " rpm", " %", " Нм", " Nm",
+                 " кВт", " kW", " g")
+
+
+def maxidot_display_text(txt):
+    """Native PQ MaxiDOT string field (photo-proven 2027-01-02 on IMG_8755/IMG_8758):
+    up to 16 chars; strings longer than 16 are shortened by cluster to first 14 + '..'."""
+    if not txt:
+        return ""
+    return txt[:14] + ".." if len(txt) > 16 else txt
+
+
+def strip_units_suffix(s):
+    """Exact mirror of Java ClusterLines.stripUnitsSuffix: strips trailing unit only after a digit."""
+    if not s:
+        return ""
+    for u in UNIT_SUFFIXES:
+        if len(s) > len(u) and s.endswith(u) and s[len(s) - len(u) - 1] in "0123456789":
+            return s[:len(s) - len(u)]
+    return s
+
+
+def _is_simple_part_token(tok):
+    """Plain parameter tokens safe inside m: separated by '|' (never contain '|' or spaces)."""
+    return bool(tok) and not tok.startswith("text:") and all(
+        ch in "abcdefghijklmnopqrstuvwxyz0123456789_:" for ch in tok)
+
+
+def _u_val_tok(tok):
+    return "u:" + _u8_hex(tok)
+
+
+def _w_tok(tok):
+    return "w:" + _u8_hex(tok)
+
+
+def compose_selected_line_token(base_toks, icon_hex="", show_icon=False, show_text=False,
+                                lbl1="", lbl2="", sep="/", units=True):
+    """Builds a 1-or-2-parameter line token (J22_UNITS).
+
+    Semantics requested by user:
+      - show_text (Текст checkbox) ON  -> label comes from Подп.k (lbl1/lbl2), which MAY be empty:
+                                         empty lbl_k = NO default name substituted (bare value);
+      - show_text OFF (Текст снят)     -> uses parameter's default label (ОЖ:, Ср:, ...), lbl_k ignored;
+      - units (Единицы измерения) ON   -> units kept; OFF -> units stripped in both modes;
+      - show_icon (Значок)             -> prepends icon glyph on line.
+    Classic tokens preserved on simple fast paths.
+    """
+    toks = [t for t in (base_toks or []) if t][:2]
+    if not toks:
+        toks = ["empty"]
+    icon_hex = (icon_hex or "").upper()
+    show_icon_eff = bool(show_icon and icon_hex in CI.BITMAPS)
+    show_text = bool(show_text)
+    units = bool(units)
+    lbl1 = lbl1 or ""
+    lbl2 = lbl2 or ""
+    sep = sep if sep is not None else "/"
+
+    # Fast paths: exact classic tokens
+    if len(toks) == 1 and lbl1 == "":
+        if not show_icon_eff and not show_text and units:
+            return toks[0]
+        if show_icon_eff and show_text and units:
+            return apply_icon_to_token(toks[0], icon_hex)
+
+    parts = []
+    for k, tok in enumerate(toks):
+        if k == 1 and sep != "":
+            parts.append(_lit_tok(sep))
+        if not show_text:
+            # Текст OFF -> штатная подпись
+            if units:
+                if _is_simple_part_token(tok):
+                    parts.append(tok)
+                else:
+                    parts.append(_val_tok(tok))
+            else:
+                parts.append(_w_tok(tok))
+        else:
+            # Текст ON -> свой текст подписи из Подп.k (может быть пустым -> голое значение)
+            lbl_k = lbl1 if k == 0 else lbl2
+            if lbl_k != "":
+                parts.append(_lit_tok(lbl_k))
+            parts.append(_val_tok(tok) if units else _u_val_tok(tok))
+
+    body_tok = parts[0] if len(parts) == 1 else ("m:" + "|".join(parts))
+    if show_icon_eff:
+        # Java renders both i: and s: as iconChar + " " + body; tag encodes mode for inverse parser
+        return ("s:" if show_text else "i:") + icon_hex + ":" + _u8_hex(body_tok)
+    return body_tok
+
+
+def parse_composed_line_token(tok):
+    """Inverse of compose_selected_line_token (selftest round-trip verification)."""
+    out = {"tokens": ["stock"], "base_tok": "stock", "second_tok": "",
+           "icon_hex": "", "show_icon": False, "show_text": False, "units": True, "icon_full": False,
+           "lbl1": "", "lbl2": "", "sep": "/"}
+    if not tok:
+        return out
+
+    body = tok
+    default_show_text = False
+    if tok.lower().startswith("ic:"):
+        c2 = tok.find(":", 3)
+        if c2 > 3:
+            hx = tok[3:c2].upper()
+            out["icon_hex"] = hx if hx in CI.BITMAPS else ""
+            out["show_icon"] = bool(out["icon_hex"])
+            out["show_text"] = True
+            out["units"] = True
+            inner = tok[c2 + 1:]
+            out["tokens"] = [inner]
+            out["base_tok"] = inner
+            return out
+
+    if tok.startswith(("i:", "s:")):
+        hp = _split_hex_pair(tok, tok[:2])
+        if hp:
+            hx, bhex = hp
+            out["icon_hex"] = hx.upper()
+            out["show_icon"] = True
+            default_show_text = tok.startswith("s:")
+            body = _unhex_u8(bhex)
+            if not body.startswith("m:"):
+                sub = parse_composed_line_token(body)
+                sub["icon_hex"] = out["icon_hex"]
+                sub["show_icon"] = True
+                sub["icon_full"] = bool(sub["show_icon"] and sub["show_text"])
+                return sub
+    elif tok.startswith("w:"):
+        out["tokens"] = [_unhex_u8(tok[2:])]
+        out["base_tok"] = out["tokens"][0]
+        out["show_text"] = False
+        out["units"] = False
+        return out
+    elif tok.startswith("u:"):
+        out["tokens"] = [_unhex_u8(tok[2:])]
+        out["base_tok"] = out["tokens"][0]
+        out["show_text"] = True
+        out["units"] = False
+        return out
+    elif tok.startswith("v:"):
+        out["tokens"] = [_unhex_u8(tok[2:])]
+        out["base_tok"] = out["tokens"][0]
+        out["show_text"] = True
+        out["units"] = True
+        return out
+    elif not tok.startswith("m:"):
+        out["tokens"] = [tok]
+        out["base_tok"] = tok
+        out["show_text"] = False
+        out["units"] = True
+        return out
+
+    # body is m:... (possibly from i:/s: icon wrapper or bare)
+    parts = body[2:].split("|")
+    vpos = [i for i, p in enumerate(parts) if not p.startswith("t:")]
+    vp = vpos[:2]
+    tokens, modes = [], []
+    for vi in vp:
+        p = parts[vi]
+        if p.startswith("w:"):
+            tokens.append(_unhex_u8(p[2:])); modes.append((False, False))
+        elif p.startswith("u:"):
+            tokens.append(_unhex_u8(p[2:])); modes.append((True, False))
+        elif p.startswith("v:"):
+            tokens.append(_unhex_u8(p[2:])); modes.append((True, True))
+        else:
+            tokens.append(p); modes.append((False, True))
+
+    lbl1 = _unhex_u8(parts[vp[0] - 1][2:]) if (vp and vp[0] >= 1 and parts[vp[0] - 1].startswith("t:")) else ""
+    lbl2, sep = "", out["sep"]
+    if len(vp) >= 2:
+        bet = parts[vp[0] + 1:vp[1]]
+        if len(bet) == 1:
+            sep = _unhex_u8(bet[0][2:])
+            lbl2 = ""
+        elif len(bet) >= 2:
+            sep = _unhex_u8(bet[0][2:])
+            lbl2 = _unhex_u8(bet[1][2:])
+        else:
+            sep = ""
+
+    out["tokens"] = tokens or ["empty"]
+    out["base_tok"] = out["tokens"][0]
+    out["second_tok"] = out["tokens"][1] if len(out["tokens"]) > 1 else ""
+    out["lbl1"] = lbl1
+    out["lbl2"] = lbl2
+    if len(out["tokens"]) >= 2:
+        out["sep"] = sep
+    if vp:
+        _, p_units = modes[0]
+        # custom label or bare value part -> show_text True; default-label value part + no custom label -> False
+        is_bare_part = parts[vp[0]].startswith(("u:", "v:"))
+        out["show_text"] = True if (lbl1 != "" or is_bare_part) else False
+        out["units"] = p_units
+    out["icon_full"] = bool(out["show_icon"] and out["show_text"])
+    return out
+
+def _parse_kv_int(v, default):
+    try:
+        n = int(str(v).strip())
+        return n
+    except Exception:
+        return default
+
+
+def parse_cluster_conf(text):
+    """Parses clusterpatcher.conf into a structured plan (no App state touched -> transactional)."""
+    if text is None:
+        raise ValueError("Пустой текст конфига")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    kv = {}
+    for raw_ln in text.splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#") or "=" not in ln:
+            continue
+        k, v = ln.split("=", 1)
+        kv[k.strip().lower()] = v.strip()
+    if not any(k in kv for k in ("line1", "line2", "line3")):
+        raise ValueError("В файле не найдены строки line1..line3 — это не clusterpatcher.conf")
+    target_code = "pq_zr" if kv.get("wire_layout", "").lower() == "pq" else "pq"
+    num_lines = 1 if (kv.get("line2", "empty") == "empty" and kv.get("line3", "empty") == "empty") else 3
+    labels_mode = "latin" if kv.get("labels", "ru").lower().startswith("lat") else "ru"
+    mkey = _parse_kv_int(kv.get("mp_key", 44), 44)
+    if mkey < 0 or mkey > 65535:
+        mkey = 44
+    mp_pages = 3 if kv.get("mp_pages", "2") == "3" else 2
+
+    p1 = [kv.get("line1", "stock"), kv.get("line2", "empty"), kv.get("line3", "empty")]
+    p2 = [kv.get("page2_line1", p1[0]), kv.get("page2_line2", p1[1]), kv.get("page2_line3", p1[2])]
+    p3 = [kv.get("page3_line1", p2[0]), kv.get("page3_line2", p2[1]), kv.get("page3_line3", p2[2])]
+    for pg_lines in (p1, p2, p3):
+        for j in range(3):
+            if not pg_lines[j]:
+                raise ValueError("Пустое значение токена в конфиге")
+    return {
+        "target_code": target_code,
+        "num_lines": num_lines,
+        "labels_mode": labels_mode,
+        "auto_clear": kv.get("dtc_clear_auto", "1") != "0",
+        "debug_log": kv.get("param_debug", "0") == "1",
+        "mp_enable": kv.get("mp_enable", "0") == "1",
+        "mp_pages": mp_pages,
+        "mp_key": mkey,
+        "page_toks": {1: p1, 2: p2, 3: p3},
+    }
+
+
 def generate_config(target_code, num_lines, src_labels, page2_src_labels=None,
                     auto_clear=True, mp_enable=True, mp_key=44, mp_mode="long",
                     labels_mode="ru", custom_texts=None, page2_custom_texts=None,
@@ -273,8 +568,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_TITLE)
-        root.geometry("1180x800")
-        root.minsize(1080, 740)
+        root.geometry("1200x860")
+        root.minsize(1120, 840)
 
         self.target_var = tk.StringVar(value=TARGET_MODES[0][1])
         self.num_lines = tk.IntVar(value=3)
@@ -305,15 +600,38 @@ class App:
         self.mp_mode_var = tk.StringVar(value=MP_MODES[0][0])
 
         self.page_icons = {1: ["", "", ""], 2: ["", "", ""], 3: ["", "", ""]}
-        self._last_synced_tokens = {1: ["", "", ""], 2: ["", "", ""], 3: ["", "", ""]}
+        self._last_synced_tokens = {1: [None, None, None], 2: [None, None, None], 3: [None, None, None]}
         for _pg in (1, 2, 3):
             for _i in range(3):
-                try:
-                    _t0 = token_for_label(self.page_src_vars[_pg][_i].get(), "")
-                except Exception:
-                    _t0 = "empty"
-                self._last_synced_tokens[_pg][_i] = _t0
-                self.page_icons[_pg][_i] = CI.DEFAULT_ICON_BY_TOKEN.get(_t0, "")
+                self.page_icons[_pg][_i] = CI.DEFAULT_ICON_BY_TOKEN.get(
+                    token_for_label(self.page_src_vars[_pg][_i].get(), ""), "")
+
+        # New 1..2 checkbox-selected parameters model per line
+        self.page_sel_labels = {(pg, i): [self.page_src_vars[pg][i].get()]
+                                for pg in (1, 2, 3) for i in range(3)}
+        self.lbl1_vars = {(pg, i): tk.StringVar(value="") for pg in (1, 2, 3) for i in range(3)}
+        self.lbl2_vars = {(pg, i): tk.StringVar(value="") for pg in (1, 2, 3) for i in range(3)}
+        self.sep_vars = {(pg, i): tk.StringVar(value="/") for pg in (1, 2, 3) for i in range(3)}
+        self.icon_on_vars = {}
+        self.text_on_vars = {}
+        self.units_vars = {}
+        for _pg in (1, 2, 3):
+            for _i in range(3):
+                _ion = self.page_icons[_pg][_i] in CI.BITMAPS
+                self.icon_on_vars[(_pg, _i)] = tk.BooleanVar(value=_ion)
+                # Default icon lines -> bare value with icon (Текст ON + empty Подп.1); plain lines -> default label (Текст OFF)
+                self.text_on_vars[(_pg, _i)] = tk.BooleanVar(value=_ion)
+                self.units_vars[(_pg, _i)] = tk.BooleanVar(value=True)
+                self._last_synced_tokens[_pg][_i] = self._line_base_tokens(_pg, _i)
+        self._extra_tok_labels = {}
+        self.multi_disp_vars = [tk.StringVar(value=self.page_sel_labels[(1, i)][0]) for i in range(3)]
+        self.line_warn_vars = [tk.StringVar(value="") for i in range(3)]
+        self._param_popup = None
+        self._param_popup_line = None
+        self._reconciling = False
+        self._preview_vis_texts = []
+        self._preview_overflow_flags = [False, False, False]
+
         self._icon_photos = {}
         self._preview_job = None
         self._smooth_icon_photos = {}
@@ -400,6 +718,13 @@ class App:
                                       values=[l[0] for l in LABEL_LANGS], state="readonly", width=20)
         self.labels_cb.pack(side="left", padx=(8, 0))
         self.labels_cb.bind("<<ComboboxSelected>>", lambda e: self.on_change())
+        self.load_cfg_chip = tk.Label(r_ll, text="Загрузить конфиг...", bg="#eaf3fb", fg="#0b6cad",
+                                      font=("Segoe UI", 9, "bold"), cursor="hand2",
+                                      padx=8, pady=1, highlightthickness=1, highlightbackground="#9ec9eb")
+        self.load_cfg_chip.pack(side="right")
+        self.load_cfg_chip.bind("<Button-1>", self.on_load_config_click)
+        self.load_cfg_chip.bind("<Enter>", lambda e: self.load_cfg_chip.configure(bg="#dcebf9"))
+        self.load_cfg_chip.bind("<Leave>", lambda e: self.load_cfg_chip.configure(bg="#eaf3fb"))
 
         f_p = ttk.LabelFrame(left, text="3. Параметры для строк")
         f_p.pack(fill="x", pady=(0, 8))
@@ -439,33 +764,103 @@ class App:
         self.rb_page3.pack(side="left")
 
         self.line_rows = []
-        self.src_boxes = []
-        names = ["Строка 1:", "Строка 2:", "Строка 3:"]
+        self.src_boxes = []  # dropdown trigger frames (backward-compatible name)
+        self.dd_frames = []
+        self.icon_chips = []
         self.custom_entries = []
+        self.lbl1_entries = []
+        self.lbl2_entries = []
+        self.lbl1_labels = []
+        self.lbl2_labels = []
+        self.sep_entries = []
+        self.icon_on_checks = []
+        self.text_on_checks = []
+        self.units_checks = []
+        self.line_warn_labels = []
+        self.subopt_frames = []
+        self._dd_all_trigger_widgets = set()
+        names = ["Строка 1:", "Строка 2:", "Строка 3:"]
         for i in range(3):
             row = ttk.Frame(f_p)
-            row.pack(fill="x", padx=6, pady=4)
+            row.pack(fill="x", padx=6, pady=(3, 3))
             ce = ttk.Entry(row, textvariable=self.custom_text_vars[(1, i)])
             ce.bind("<KeyRelease>", lambda e: self.refresh_preview())
             r_top = ttk.Frame(row)
             r_top.pack(side="top", fill="x")
             ttk.Label(r_top, text=names[i], width=9).pack(side="left")
-            if not hasattr(self, "icon_chips"):
-                self.icon_chips = []
-            chip = tk.Label(r_top, bg="#eef4fa", fg="#556677", highlightthickness=1,
-                            highlightbackground="#8fa8c4", cursor="hand2", padx=4, pady=2)
-            chip.pack(side="left", padx=(2, 2))
-            chip.bind("<Button-1>", lambda e, idx=i: self.open_icon_picker(idx))
-            chip.bind("<Enter>", lambda e, c=chip: c.configure(bg="#dcebf9"))
-            chip.bind("<Leave>", lambda e, c=chip: c.configure(bg="#eef4fa"))
+
+            # Units checkbox at far right of top row; red warning just left of it; both packed BEFORE dropdown
+            units_chk = ttk.Checkbutton(r_top, text="Единицы измерения", variable=self.units_vars[(1, i)],
+                                        command=self.on_line_opt_change)
+            units_chk.pack(side="right", padx=(2, 0))
+            self.units_checks.append(units_chk)
+            warn_lbl = tk.Label(r_top, textvariable=self.line_warn_vars[i], fg="#c62828",
+                                font=("Segoe UI", 8), anchor="e")
+            warn_lbl.pack(side="right", padx=(4, 2))
+
+            # Multi-select dropdown (checkboxes inside popup): readonly-looking box + arrow
+            dd = tk.Frame(r_top, bg="#ffffff", highlightthickness=1,
+                          highlightbackground="#8a9bac", cursor="hand2")
+            dd.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            dd_lbl = tk.Label(dd, textvariable=self.multi_disp_vars[i], bg="#ffffff",
+                              fg="#111111", anchor="w", justify="left", padx=5,
+                              font=("Segoe UI", 9), cursor="hand2")
+            dd_lbl.pack(side="left", fill="x", expand=True, pady=2)
+            dd_arr = tk.Label(dd, text="▾", bg="#ffffff", fg="#334455",
+                              padx=5, font=("Segoe UI", 9, "bold"), cursor="hand2")
+            dd_arr.pack(side="right")
+            for _w in (dd, dd_lbl, dd_arr):
+                _w.bind("<Button-1>", lambda e, idx=i: self.toggle_param_menu(idx))
+                self._dd_all_trigger_widgets.add(_w)
+            self._dd_all_trigger_widgets.add(dd)
+            self.dd_frames.append(dd)
+            self.src_boxes.append(dd)
+            self.line_warn_labels.append(warn_lbl)
+
+            # Sub-row: [Значок] [icon-pick chip] [Текст] Подп.1 ... (icon chip IS the button bound to Значок)
+            r_opt = ttk.Frame(row)
+            r_opt.pack(side="top", fill="x", pady=(2, 0))
+            chk_icon = ttk.Checkbutton(r_opt, text="Значок", variable=self.icon_on_vars[(1, i)],
+                                       command=self.on_line_opt_change)
+            chk_icon.pack(side="left", padx=(2, 3))
+            chip = tk.Label(r_opt, bg="#e6eaee", fg="#8b96a2", text="нет", highlightthickness=1,
+                            highlightbackground="#c5cdd6", cursor="arrow", padx=3, pady=1)
+            chip.pack(side="left", padx=(0, 5))
+            chip.bind("<Button-1>", lambda e, idx=i: self._on_chip_click(idx))
+            chip.bind("<Enter>", lambda e, c=chip, ii=i: self._chip_hover(c, ii, True))
+            chip.bind("<Leave>", lambda e, c=chip, ii=i: self._chip_hover(c, ii, False))
             self.icon_chips.append(chip)
-            cb = ttk.Combobox(r_top, textvariable=self.src_vars[i],
-                              values=SRC_LABELS, state="readonly", width=38)
-            cb.pack(side="left", fill="x", expand=True, padx=(4, 0))
-            cb.bind("<<ComboboxSelected>>", lambda e: self.on_change())
+            chk_text = ttk.Checkbutton(r_opt, text="Текст", variable=self.text_on_vars[(1, i)],
+                                       command=self.on_line_opt_change)
+            chk_text.pack(side="left", padx=(0, 5))
+            lbl_l1 = ttk.Label(r_opt, text="Подп.1:")
+            lbl_l1.pack(side="left", padx=(0, 3))
+            e_l1 = ttk.Entry(r_opt, width=6, textvariable=self.lbl1_vars[(1, i)])
+            e_l1.pack(side="left", padx=(0, 5))
+            e_l1.bind("<KeyRelease>", lambda e: self.refresh_preview())
+            e_sep = ttk.Entry(r_opt, width=3, textvariable=self.sep_vars[(1, i)])
+            e_sep.pack(side="left", padx=(0, 4))
+            e_sep.bind("<KeyRelease>", lambda e: self.refresh_preview())
+            lbl_l2 = ttk.Label(r_opt, text="Подп.2:")
+            lbl_l2.pack(side="left", padx=(0, 3))
+            e_l2 = ttk.Entry(r_opt, width=6, textvariable=self.lbl2_vars[(1, i)])
+            e_l2.pack(side="left", padx=(0, 4))
+            e_l2.bind("<KeyRelease>", lambda e: self.refresh_preview())
+
+            self.lbl1_entries.append(e_l1)
+            self.lbl2_entries.append(e_l2)
+            self.lbl1_labels.append(lbl_l1)
+            self.lbl2_labels.append(lbl_l2)
+            self.sep_entries.append(e_sep)
+            self.icon_on_checks.append(chk_icon)
+            self.text_on_checks.append(chk_text)
+            self.subopt_frames.append((r_opt,))
+
             self.line_rows.append(row)
-            self.src_boxes.append(cb)
             self.custom_entries.append(ce)
+
+        # Global click handler (root bindtag) closes open checkbox popup on outside click
+        self.root.bind("<Button-1>", self._global_click_check, add="+")
 
         # Section 4: Дополнительно (авто-удаление заглушки + опциональный отладочный лог)
         f_extra = ttk.LabelFrame(left, text="4. Дополнительно")
@@ -534,16 +929,230 @@ class App:
         self._icon_photos[key] = ph
         return ph
 
+    def _selected_labels(self, pg, i):
+        lbls = self.page_sel_labels.get((pg, i)) or [self.page_src_vars[pg][i].get()]
+        return list(lbls)[:2]
+
+    def _line_base_tokens(self, pg, i):
+        lbls = self._selected_labels(pg, i)
+        out = []
+        for l in lbls:
+            try:
+                if l in self._extra_tok_labels:
+                    out.append(self._extra_tok_labels[l])
+                else:
+                    out.append(token_for_label(l, self.custom_text_vars[(pg, i)].get()))
+            except Exception:
+                out.append("empty")
+        return tuple(out or ["empty"])
+
+    def _default_icon_for_tokens(self, toks):
+        for t in toks:
+            hx = CI.DEFAULT_ICON_BY_TOKEN.get(t, "")
+            if hx in CI.BITMAPS:
+                return hx
+        return ""
+
+    def _apply_selection_data(self, pg, line_idx, labels):
+        uniq = set(labels or [])
+        ordered = ([l for l in SRC_LABELS if l in uniq] + [l for l in (labels or []) if l not in SRC_LABELS and l in uniq])[:2]
+        if not ordered:
+            ordered = [self.page_src_vars[pg][line_idx].get()]
+        self.page_sel_labels[(pg, line_idx)] = ordered
+        self.page_src_vars[pg][line_idx].set(ordered[0])
+        toks = self._line_base_tokens(pg, line_idx)
+        d_icon = self._default_icon_for_tokens(toks)
+        self.page_icons[pg][line_idx] = d_icon
+        self.icon_on_vars[(pg, line_idx)].set(bool(d_icon))
+        self.text_on_vars[(pg, line_idx)].set(bool(d_icon))
+        self._last_synced_tokens[pg][line_idx] = toks
+
+    def set_line_params(self, pg, line_idx, labels):
+        """Programmatic/test setter for 1 or 2 selected parameter labels on a page line."""
+        self._apply_selection_data(pg, line_idx, labels)
+        self._after_selection_ui(pg, line_idx)
+
+    def _reconcile_external_src_vars(self):
+        """Supports legacy external page_src_vars[pg][i].set(...) without recursive preview."""
+        if self._reconciling:
+            return
+        self._reconciling = True
+        try:
+            for pg in (1, 2, 3):
+                for i in range(3):
+                    pv = self.page_src_vars[pg][i].get()
+                    if pv != self._selected_labels(pg, i)[0]:
+                        self._apply_selection_data(pg, i, [pv])
+        finally:
+            self._reconciling = False
+
+    def _after_selection_ui(self, pg, line_idx):
+        if pg == self._current_edit_pg():
+            self._sync_line_widgets()
+        self._refresh_icon_chips()
+        self.refresh_preview()
+
+    def on_line_opt_change(self):
+        pg = self._current_edit_pg()
+        for i in range(3):
+            if self.icon_on_vars[(pg, i)].get() and self.page_icons[pg][i] not in CI.BITMAPS:
+                d_icon = self._default_icon_for_tokens(self._line_base_tokens(pg, i)) or "F7EA"
+                self.page_icons[pg][i] = d_icon
+        self._sync_line_widgets()
+        self._refresh_icon_chips()
+        self.refresh_preview()
+
+    def _on_chip_click(self, line_idx):
+        """Icon-pick button is active ONLY when the Значок checkbox is ticked."""
+        pg = self._current_edit_pg()
+        if not self.icon_on_vars[(pg, line_idx)].get():
+            return None
+        return self.open_icon_picker(line_idx)
+
+    def _chip_hover(self, chip, line_idx, entering):
+        pg = self._current_edit_pg()
+        if not self.icon_on_vars[(pg, line_idx)].get():
+            chip.configure(bg="#e6eaee")
+            return
+        chip.configure(bg="#dcebf9" if entering else "#eef4fa")
+
+    # ---------------- Checkbox multi-select dropdown popup ----------------
+
+    def _close_param_menu(self):
+        win = self._param_popup
+        self._param_popup = None
+        self._param_popup_line = None
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except Exception:
+                pass
+
+    def _global_click_check(self, event):
+        try:
+            win = self._param_popup
+            if win is None or not win.winfo_exists():
+                return
+            target = self.root.winfo_containing(event.x_root, event.y_root)
+            w = target
+            while w is not None:
+                if w == win or w in self._dd_all_trigger_widgets:
+                    return
+                w = getattr(w, "master", None)
+        except Exception:
+            return
+        self._close_param_menu()
+
+    def toggle_param_menu(self, line_idx):
+        if (self._param_popup is not None and self._param_popup_line == line_idx
+                and self._param_popup.winfo_exists()):
+            self._close_param_menu()
+        else:
+            self.open_param_menu(line_idx)
+
+    def open_param_menu(self, line_idx):
+        self._close_param_menu()
+        self.root.update_idletasks()
+        pg = self._current_edit_pg()
+        win = tk.Toplevel(self.root)
+        win.title("Параметры строки %d" % (line_idx + 1))
+        win.overrideredirect(True)
+        win.configure(bg="#6b7a8c", highlightthickness=1, highlightbackground="#6b7a8c")
+        inner = tk.Frame(win, bg="#f8fafc", padx=8, pady=6)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+        tk.Label(inner, text="Параметры строки %d — выберите 1 или 2:" % (line_idx + 1),
+                 bg="#f8fafc", fg="#1b2c40", anchor="w", font=("Segoe UI", 9, "bold")).pack(fill="x", pady=(0, 4))
+
+        grid_f = tk.Frame(inner, bg="#f8fafc")
+        grid_f.pack(fill="both", expand=True)
+        cur_labels = self._selected_labels(pg, line_idx)
+        hint_var = tk.StringVar(value="Выбрано: %d из 2 (клик по галочке — сразу применяется)" % len(cur_labels))
+        vars_map = {}
+        cbs = []
+        menu_labels = list(SRC_LABELS) + [l for l in sorted(self._extra_tok_labels.keys()) if l not in SRC_LABELS]
+        nrows = (len(menu_labels) + 1) // 2
+        for idx, lbl in enumerate(menu_labels):
+            var = tk.BooleanVar(master=win, value=(lbl in cur_labels))
+            vars_map[lbl] = var
+            # ttk.Checkbutton command fires AFTER native variable toggle (mouse, space, invoke) — no timer race
+            cb = ttk.Checkbutton(grid_f, text=lbl, variable=var,
+                                 command=lambda l=lbl, v=var: self._apply_menu_checkbox(pg, line_idx, l, v, hint_var))
+            cb.grid(row=(idx % nrows), column=(idx // nrows), sticky="w", padx=(2, 14), pady=1)
+            cbs.append(cb)
+
+        hint_lbl = tk.Label(inner, textvariable=hint_var, bg="#f8fafc", fg="#555555",
+                            anchor="w", font=("Segoe UI", 8))
+        hint_lbl.pack(fill="x", pady=(4, 3))
+
+        bot = tk.Frame(inner, bg="#f8fafc")
+        bot.pack(fill="x")
+        close_lbl = tk.Label(bot, text="Готово", bg="#dcebf9", fg="#0b4f8a",
+                             padx=12, pady=3, cursor="hand2", font=("Segoe UI", 9, "bold"))
+        close_lbl.pack(side="right")
+        close_lbl.bind("<Button-1>", lambda e: self._close_param_menu())
+        win.bind("<Escape>", lambda e: self._close_param_menu())
+
+        win._hint_var = hint_var
+        win._pg = pg
+        win._line_idx = line_idx
+        self._param_popup = win
+        self._param_popup_line = line_idx
+        win.update_idletasks()
+
+        trig = self.dd_frames[line_idx]
+        tx = trig.winfo_rootx()
+        ty = trig.winfo_rooty() + trig.winfo_height() + 2
+        pw = win.winfo_reqwidth()
+        ph = win.winfo_reqheight()
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        if tx + pw > sw - 8:
+            tx = max(8, sw - pw - 8)
+        if ty + ph > sh - 36:
+            ty = max(8, trig.winfo_rooty() - ph - 2)
+        win.geometry("%dx%d+%d+%d" % (pw, ph, tx, ty))
+        win.lift()
+        return win
+
+    def _apply_menu_checkbox(self, pg, line_idx, lbl, var, hint_var):
+        try:
+            if self._param_popup is None or not self._param_popup.winfo_exists():
+                return
+        except Exception:
+            return
+        cur = self._selected_labels(pg, line_idx)
+        val = bool(var.get())
+        changed = False
+        if val and lbl not in cur:
+            if len(cur) >= 2:
+                var.set(False)
+                hint_var.set("Можно выбрать максимум 2 параметра (снимите лишний)")
+                return
+            self._apply_selection_data(pg, line_idx, cur + [lbl])
+            changed = True
+        elif not val and lbl in cur:
+            if len(cur) <= 1:
+                var.set(True)
+                hint_var.set("Нужен хотя бы 1 параметр (или выберите «Пустая строка»)")
+                return
+            self._apply_selection_data(pg, line_idx, [l for l in cur if l != lbl])
+            changed = True
+        if changed:
+            hint_var.set("Выбрано: %d из 2" % len(self._selected_labels(pg, line_idx)))
+            self._after_selection_ui(pg, line_idx)
+
     def _sync_icons_with_params(self):
         for pg in (1, 2, 3):
             for i in range(3):
-                try:
-                    tok = token_for_label(self.page_src_vars[pg][i].get(), self.custom_text_vars[(pg, i)].get())
-                except Exception:
-                    tok = "empty"
-                if self._last_synced_tokens[pg][i] != tok:
-                    self.page_icons[pg][i] = CI.DEFAULT_ICON_BY_TOKEN.get(tok, "")
-                    self._last_synced_tokens[pg][i] = tok
+                toks = self._line_base_tokens(pg, i)
+                if self._last_synced_tokens[pg][i] != toks:
+                    d_icon = self._default_icon_for_tokens(toks)
+                    self.page_icons[pg][i] = d_icon
+                    self.icon_on_vars[(pg, i)].set(bool(d_icon))
+                    self.text_on_vars[(pg, i)].set(bool(d_icon))
+                    self._last_synced_tokens[pg][i] = toks
 
     def _refresh_icon_chips(self):
         if not hasattr(self, "icon_chips"):
@@ -551,19 +1160,30 @@ class App:
         pg = self._current_edit_pg()
         for i in range(3):
             hx = self.page_icons[pg][i]
+            enabled = bool(self.icon_on_vars[(pg, i)].get())
             chip = self.icon_chips[i]
-            if hx and hx in CI.BITMAPS:
+            if enabled and hx in CI.BITMAPS:
                 ph = self._photo_for_icon(hx, size_px=22)
-                chip.configure(image=ph, text="")
+                chip.configure(image=ph, text="", bg="#eef4fa", fg="#556677",
+                               highlightbackground="#8fa8c4", cursor="hand2")
                 chip._img_ref = ph
             else:
-                chip.configure(image="", text="нет", fg="#5b6b7c")
+                # Icon not enabled (or none chosen): button is inactive and looks disabled
+                chip.configure(image="", text="нет", bg="#e6eaee", fg="#8b96a2",
+                               highlightbackground="#c5cdd6", cursor="arrow")
+                chip._img_ref = None
 
     def on_icon_picked(self, line_idx, hex_code):
         pg = self._current_edit_pg()
         if 0 <= line_idx < 3:
             hx = (hex_code or "").upper()
-            self.page_icons[pg][line_idx] = hx if hx in CI.BITMAPS else ""
+            hx_ok = hx if hx in CI.BITMAPS else ""
+            self.page_icons[pg][line_idx] = hx_ok
+            self.icon_on_vars[(pg, line_idx)].set(bool(hx_ok))
+            # Icon chosen -> default bare value (Текст ON + empty Подп.1 unless user set custom label);
+            # Без значка -> штатная подпись (Текст OFF)
+            self.text_on_vars[(pg, line_idx)].set(True if hx_ok else False)
+        self._sync_line_widgets()
         self._refresh_icon_chips()
         self.on_change()
 
@@ -573,7 +1193,7 @@ class App:
         win.configure(bg="#f4f6fa")
         win.transient(self.root)
         pg = self._current_edit_pg()
-        cur_hx = self.page_icons[pg][line_idx]
+        cur_hx = self.page_icons[pg][line_idx] if self.icon_on_vars[(pg, line_idx)].get() else ""
         photos = []
         cards = []
 
@@ -646,12 +1266,14 @@ class App:
         return 3 if int(self.mp_pages_var.get()) == 3 else 2
 
     def on_mp_toggle(self):
+        self._close_param_menu()
         if not self.mp_enable_var.get():
             self.edit_page_var.set(1)
         self._layout_section3()
         self.on_page_switch()
 
     def on_mp_pages_change(self):
+        self._close_param_menu()
         if int(self.mp_pages_var.get()) == 2 and int(self.edit_page_var.get()) == 3:
             self.edit_page_var.set(1)
         self._update_page3_radio_state()
@@ -666,18 +1288,60 @@ class App:
         for i in range(3):
             ce = self.custom_entries[i]
             ce.configure(textvariable=self.custom_text_vars[(pg, i)])
-            show_ce = (i < n) and (self.src_vars[i].get() == CUSTOM_LABEL)
+            sel_lbls = self._selected_labels(pg, i)
+            show_ce = (i < n) and (CUSTOM_LABEL in sel_lbls)
             if show_ce:
-                if not ce.winfo_ismapped():
+                if not ce.winfo_manager():
                     ce.pack(side="bottom", fill="x", pady=(2, 0))
             else:
                 ce.pack_forget()
+            if hasattr(self, "lbl1_entries"):
+                e_l1 = self.lbl1_entries[i]
+                e_l2 = self.lbl2_entries[i]
+                e_sep = self.sep_entries[i]
+                lbl_l2 = self.lbl2_labels[i]
+                e_l1.configure(textvariable=self.lbl1_vars[(pg, i)])
+                e_l2.configure(textvariable=self.lbl2_vars[(pg, i)])
+                e_sep.configure(textvariable=self.sep_vars[(pg, i)])
+                self.icon_on_checks[i].configure(variable=self.icon_on_vars[(pg, i)])
+                self.text_on_checks[i].configure(variable=self.text_on_vars[(pg, i)])
+                self.units_checks[i].configure(variable=self.units_vars[(pg, i)])
+                self.multi_disp_vars[i].set(" + ".join(sel_lbls))
+
+                # Show Подп.2 + separator ONLY when exactly 2 params selected; deterministic pack order
+                has_two = len(sel_lbls) >= 2
+                lbl_l1 = self.lbl1_labels[i]
+                chk_i = self.icon_on_checks[i]
+                chk_t = self.text_on_checks[i]
+                chip_w = self.icon_chips[i]
+                want_pack = ([(chk_i, {"side": "left", "padx": (2, 3)}),
+                              (chip_w, {"side": "left", "padx": (0, 5)}),
+                              (chk_t, {"side": "left", "padx": (0, 5)}),
+                              (lbl_l1, {"side": "left", "padx": (0, 3)}),
+                              (e_l1, {"side": "left", "padx": (0, 5)})]
+                             + ([(e_sep, {"side": "left", "padx": (0, 4)}),
+                                 (lbl_l2, {"side": "left", "padx": (0, 3)}),
+                                 (e_l2, {"side": "left", "padx": (0, 4)})] if has_two else []))
+                want_set = set(w for w, _kw in want_pack)
+                all_opt = (chk_i, chip_w, chk_t, lbl_l1, e_l1, e_sep, lbl_l2, e_l2)
+                for w in all_opt:
+                    if w not in want_set and w.winfo_manager():
+                        w.pack_forget()
+                for w in all_opt:
+                    if w.winfo_manager():
+                        w.pack_forget()
+                for w, kw in want_pack:
+                    w.pack(**kw)
+
+                st_txt = "normal" if self.text_on_vars[(pg, i)].get() else "disabled"
+                e_l1.configure(state=st_txt)
+                e_l2.configure(state=st_txt)
 
     def on_page_switch(self):
+        self._close_param_menu()
         pg = self._current_edit_pg()
         self.src_vars = self.page_src_vars[pg]
-        for i, cb in enumerate(self.src_boxes):
-            cb.configure(textvariable=self.src_vars[i])
+        self._reconcile_external_src_vars()
         self._update_page3_radio_state()
         self._sync_icons_with_params()
         self._sync_line_widgets()
@@ -688,6 +1352,7 @@ class App:
         return "long"
 
     def get_config_and_tokens(self):
+        self._reconcile_external_src_vars()
         n = self.num_lines.get()
         lbls1 = [v.get() for v in self.page_src_vars[1][:n]]
         lbls2 = [v.get() for v in self.page_src_vars[2][:n]]
@@ -712,10 +1377,149 @@ class App:
             debug_log=bool(self.dbg_log_var.get()),
             line_icons=self.page_icons[1][:n], page2_line_icons=self.page_icons[2][:n],
             page3_line_icons=self.page_icons[3][:n])
-        pg = self._current_edit_pg()
-        cur_labels = [v.get() for v in self.page_src_vars[pg][:n]]
-        cur_toks = apply_icons_to_toks(_line_tokens(cur_labels, [self.custom_text_vars[(pg, i)].get() for i in range(n)], n), self.page_icons[pg][:n])
+        # Override line keys in generated cfg with our composed tokens (defaults produce exact classic tokens)
+        cur_pg = self._current_edit_pg()
+        page_toks = {pg_i: [self._line_token_for(pg_i, i) for i in range(n)] for pg_i in (1, 2, 3)}
+        repl = {}
+        for i in range(n):
+            repl["line%d" % (i + 1)] = page_toks[1][i]
+            if mp_on:
+                repl["page2_line%d" % (i + 1)] = page_toks[2][i]
+                if int(self.mp_pages_var.get()) == 3:
+                    repl["page3_line%d" % (i + 1)] = page_toks[3][i]
+        out_cfg_lines = []
+        for ln in cfg.splitlines():
+            if "=" in ln:
+                k, _v = ln.split("=", 1)
+                if k in repl:
+                    out_cfg_lines.append(k + "=" + repl[k])
+                    continue
+            out_cfg_lines.append(ln)
+        cfg = "\n".join(out_cfg_lines) + "\n"
+        cur_toks = page_toks[cur_pg]
         return cfg, cur_toks
+
+    def _tokens_to_labels(self, pg, i, parsed_tok):
+        lbls, extra_map = [], {}
+        raw_list = list(parsed_tok.get("tokens") or ["empty"])[:2]
+        for rt in raw_list:
+            if rt.startswith("text:"):
+                lbls.append(CUSTOM_LABEL)
+            elif rt in TOKEN_TO_LABEL:
+                lbls.append(TOKEN_TO_LABEL[rt])
+            else:
+                synth = "Токен: " + rt
+                lbls.append(synth)
+                extra_map[synth] = rt
+        return lbls, extra_map
+
+    def load_conf_text_into_gui(self, text):
+        """Transactional load: parses and maps everything first, then mutates App state."""
+        plan = parse_cluster_conf(text)
+        # Build per-page application tuples in local structures first (may raise on bad input)
+        apply_rows = []
+        new_extras = {}
+        for pg in (1, 2, 3):
+            row_specs = []
+            for i in range(3):
+                rtok = plan["page_toks"][pg][i]
+                pr = parse_composed_line_token(rtok)
+                lbls, emap = self._tokens_to_labels(pg, i, pr)
+                new_extras.update(emap)
+                ct = None
+                for rt in pr["tokens"]:
+                    if rt.startswith("text:"):
+                        ct = rt[5:]
+                        break
+                row_specs.append((i, pr, lbls, ct))
+            apply_rows.append((pg, row_specs))
+
+        # Commit phase
+        self._extra_tok_labels.update(new_extras)
+        for pg, row_specs in apply_rows:
+            for i, pr, lbls, ct in row_specs:
+                self._apply_selection_data(pg, i, lbls)
+                if ct is not None:
+                    self.custom_text_vars[(pg, i)].set(ct)
+                hx = pr.get("icon_hex", "")
+                self.page_icons[pg][i] = hx if hx in CI.BITMAPS else ""
+                self.icon_on_vars[(pg, i)].set(bool(pr.get("show_icon")) and self.page_icons[pg][i] in CI.BITMAPS)
+                self.text_on_vars[(pg, i)].set(bool(pr.get("show_text")))
+                self.units_vars[(pg, i)].set(bool(pr.get("units", True)))
+                self.lbl1_vars[(pg, i)].set(pr.get("lbl1", ""))
+                self.lbl2_vars[(pg, i)].set(pr.get("lbl2", ""))
+                if len(self._selected_labels(pg, i)) >= 2 and pr.get("sep") is not None:
+                    self.sep_vars[(pg, i)].set(pr.get("sep"))
+                self._last_synced_tokens[pg][i] = self._line_base_tokens(pg, i)
+
+        for code, label, _d in TARGET_MODES:
+            if code == plan["target_code"]:
+                self.target_var.set(label)
+                break
+        self.num_lines.set(plan["num_lines"])
+        self.labels_lang_var.set(LABEL_LANGS[1][0] if plan["labels_mode"] == "latin" else LABEL_LANGS[0][0])
+        self.auto_clear_var.set(bool(plan["auto_clear"]))
+        self.dbg_log_var.set(bool(plan["debug_log"]))
+        self.mp_enable_var.set(bool(plan["mp_enable"]))
+        self.mp_pages_var.set(int(plan["mp_pages"]))
+        self.edit_page_var.set(1)
+        self.src_vars = self.page_src_vars[1]
+        for t_lbl, code in WHEEL_KEYS:
+            if code == plan["mp_key"]:
+                self.key_choice_var.set(t_lbl)
+                self.mp_key_code_var.set(code)
+                break
+        self._layout_section3()
+        self.on_page_switch()
+        self.on_change()
+        self.refresh_preview()
+        return True
+
+    def on_load_config_click(self, event=None):
+        p = filedialog.askopenfilename(
+            parent=self.root, title="Загрузить свой конфиг или zip патча",
+            filetypes=[("Конфиг или патч ZIP", "*.conf *.zip"), ("Все файлы", "*.*")])
+        if not p:
+            return None
+        try:
+            if os.path.getsize(p) > 50 * 1024 * 1024:
+                raise ValueError("Файл слишком большой")
+            if p.lower().endswith(".zip"):
+                with zipfile.ZipFile(p, "r") as z:
+                    cand = []
+                    for n in z.namelist():
+                        parts = n.replace("\\", "/").split("/")
+                        if any(seg == ".." for seg in parts):
+                            continue
+                        if parts[-1].lower() == "clusterpatcher.conf":
+                            cand.append((n, z.getinfo(n).file_size))
+                    if not cand:
+                        raise ValueError("В zip-архиве не найден clusterpatcher.conf")
+                    cand.sort(key=lambda x: ("/" in x[0].replace("\\", "/").strip("/")),)
+                    raw = z.read(cand[0][0])
+            else:
+                raw = open(p, "rb").read()
+            if len(raw) > 256 * 1024:
+                raise ValueError("Конфиг слишком большой")
+            txt = raw.decode("utf-8-sig", errors="replace")
+            self.load_conf_text_into_gui(txt)
+            messagebox.showinfo(APP_TITLE, "Конфиг загружен в окно программы:\n" + os.path.basename(p))
+            return True
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, "Не удалось загрузить конфиг:\n" + str(e))
+            return False
+
+    def _line_token_for(self, pg, i):
+        toks = list(self._line_base_tokens(pg, i))
+        hx = self.page_icons[pg][i] if pg in self.page_icons else ""
+        show_ic = bool(self.icon_on_vars[(pg, i)].get())
+        show_tx = bool(self.text_on_vars[(pg, i)].get())
+        lbl1 = self.lbl1_vars[(pg, i)].get()
+        lbl2 = self.lbl2_vars[(pg, i)].get() if len(toks) >= 2 else ""
+        sep = self.sep_vars[(pg, i)].get()
+        units = bool(self.units_vars[(pg, i)].get())
+        return compose_selected_line_token(toks, hx, show_icon=show_ic, show_text=show_tx,
+                                           lbl1=lbl1, lbl2=lbl2, sep=sep, units=units)
 
     @staticmethod
     def _safe_int(v, default):
@@ -724,8 +1528,34 @@ class App:
         except Exception:
             return default
 
-    def _value_text(self, token):
+    def _value_text(self, token, _depth=0):
+        if _depth > 16:
+            return ""
         latin = (self.labels_mode() == "latin")
+        if token:
+            if token.startswith("m:"):
+                return "".join(self._value_text(p, _depth + 1) for p in token[2:].split("|"))
+            if token.startswith("t:"):
+                return _unhex_u8(token[2:])
+            if token.startswith("v:"):
+                return CI.strip_label_prefix(self._value_text(_unhex_u8(token[2:]), _depth + 1))
+            if token.startswith("u:"):
+                return strip_units_suffix(CI.strip_label_prefix(self._value_text(_unhex_u8(token[2:]), _depth + 1)))
+            if token.startswith("w:"):
+                return strip_units_suffix(self._value_text(_unhex_u8(token[2:]), _depth + 1))
+            if token.startswith("a:"):
+                pr = _split_hex_pair(token, "a:")
+                if pr:
+                    return (self._value_text(_unhex_u8(pr[0]), _depth + 1) +
+                            self._value_text(_unhex_u8(pr[1]), _depth + 1))
+                return ""
+            if token.startswith(("i:", "s:")):
+                hp = _split_hex_pair(token, token[:2])
+                if hp:
+                    hx_s = hp[0]
+                    code = int(hx_s, 16) if hx_s else 0
+                    return chr(code) + " " + self._value_text(_unhex_u8(hp[1]), _depth + 1)
+                return ""
         if (token or "").lower().startswith("ic:"):
             c2 = token.find(":", 3)
             if c2 > 3:
@@ -752,7 +1582,27 @@ class App:
         if token == "trip_time":
             return "Time: 1h 5m" if latin else "Время: 1 ч 5 мин"
         if token == "rpm":
-            return "RPM: 817" if latin else "Обороты: 817"
+            return "RPM: 817 rpm" if latin else "Обороты: 817 об/мин"
+        if token == "rpmcan":
+            return "RPM: 817 rpm" if latin else "Обороты: 817 об/мин"
+        if token == "dfm":
+            return "Gen: 44 %" if latin else "Ген: 44 %"
+        if token == "torque":
+            return "Torq: 128 Nm" if latin else "Мом: 128 Нм"
+        if token == "power":
+            return "Pow: 42.5 kW" if latin else "Мощ: 42.5 кВт"
+        if token == "latg":
+            return "Lat: 0.25 g" if latin else "Бок: 0.25 g"
+        if token == "oilcan":
+            return "Oil: 74 °C" if latin else "Масло: 74 °C"
+        if token == "coolant":
+            return "Cool: 91 °C" if latin else "ОЖ: 91 °C"
+        if token == "boost":
+            return "Boost: 0.88 bar" if latin else "Надд: 0.88 бар"
+        if token == "volt":
+            return "Bat: 14.2 V" if latin else "АКБ: 14.2 В"
+        if token == "map":
+            return "MAP: 0.98 bar" if latin else "Давл: 0.98 бар"
         if token == "stock" or token == "radio":
             return "FM 102.4"
         if token in ("title", "rds_title"):
@@ -766,6 +1616,7 @@ class App:
         return token
 
     def on_change(self):
+        self._reconcile_external_src_vars()
         self._layout_section3()
         self._current_edit_pg()
         # Line rows 2 & 3 visibility follows strictly 1 or 3 lines
@@ -773,7 +1624,7 @@ class App:
         for i, row in enumerate(self.line_rows):
             if i == 0 or n == 3:
                 if not row.winfo_manager():
-                    row.pack(fill="x", padx=6, pady=4)
+                    row.pack(fill="x", padx=6, pady=(3, 3))
             else:
                 row.pack_forget()
         self._sync_line_widgets()
@@ -826,9 +1677,23 @@ class App:
         w = c.winfo_width()
         h = c.winfo_height()
 
-        line_texts = [self._value_text(t) for t in tokens]
-        icon_hexes = [icon_from_ic_token(t) for t in tokens]
+        line_texts = []
+        icon_hexes = []
+        for t in tokens:
+            if t and t.startswith(("i:", "s:")):
+                hp = _split_hex_pair(t, t[:2])
+                if hp:
+                    hx_up = hp[0].upper()
+                    icon_hexes.append(hx_up if hx_up in CI.BITMAPS else "")
+                    line_texts.append(self._value_text(_unhex_u8(hp[1])))
+                    continue
+            line_texts.append(self._value_text(t))
+            icon_hexes.append(icon_from_ic_token(t))
         self._draw_smooth_preview(c, w, h, line_texts, icon_hexes)
+        flags = list(self._preview_overflow_flags) + [False, False, False]
+        n_act = self.num_lines.get()
+        for i in range(3):
+            self.line_warn_vars[i].set("обрежется" if (flags[i] and (i == 0 or n_act == 3)) else "")
         self.info_var.set("")
 
     # ---------------- Smooth-font MaxiDOT preview ----------------
@@ -903,6 +1768,23 @@ class App:
         self._smooth_icon_photos[key] = ph
         return ph
 
+    def _fit_line_prefix(self, txt, has_icon, f_body, icon_slot_px, x_left_px, x_right_px):
+        """Longest prefix of txt that physically fits the line's pixel budget at fixed font size."""
+        avail_px = max(8.0, (x_right_px - x_left_px) - (icon_slot_px if has_icon else 0.0))
+        if not txt:
+            return "", False
+        if f_body.measure(txt) <= avail_px:
+            return txt, False
+        lo, hi, best = 0, len(txt), 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if f_body.measure(txt[:mid]) <= avail_px:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return txt[:best], True
+
     def _draw_smooth_preview(self, c, w, h, line_texts, icon_hexes):
         # Outer LCD frame shares proportions with the classic mockup frame
         pitch = min((w - 24.0) / N_COLS, (h - 20.0) / N_ROWS)
@@ -935,48 +1817,55 @@ class App:
         c.create_text(x_left, y_clk, anchor="w", text="11:13", fill=fg, font=f_clk, tags="smooth_clock")
         c.create_text(x_right, y_clk, anchor="e", text="P", fill=fg, font=f_clk, tags="smooth_gear")
 
-        # Three custom lines centered evenly between rule 1 and rule 2
+        # Three custom lines CENTERED horizontally (field-proven on car photos IMG_8755/IMG_8758).
         band_c = (rule1_r + rule2_r) / 2.0
-        line_spacing_rows = 16.5
+        line_spacing_rows = 17.5
         centers_r = (band_c - line_spacing_rows, band_c, band_c + line_spacing_rows)
-        line_spacing_px = line_spacing_rows * pitch
-        avail_w = x_right - x_left
 
-        # Compute icon slot width and fit a single consistent body font size for all 3 lines
-        target_cap = line_spacing_px * 0.46
-        f_body = self._smooth_font_for_cap("body", target_cap)
-        for _ in range(6):
-            asc_px = f_body.metrics("ascent") or target_cap
-            icon_px = asc_px * 0.88
-            icon_slot = icon_px + asc_px * 0.30
-            max_need = 0.0
-            for idx_l, txt in enumerate(line_texts[:3]):
-                need = f_body.measure(txt)
-                if idx_l < len(icon_hexes) and icon_hexes[idx_l]:
-                    need += icon_slot
-                if need > max_need:
-                    max_need = need
-            if max_need <= avail_w or asc_px < 12:
-                break
-            f_body = self._smooth_font_for_cap("body", asc_px * 0.82 * (avail_w / max_need) * 0.96)
+        # FIXED font size calibrated to photo: 16-char "Bury Me A G (f.." spans ~86% of 96-dot LCD (~83 dots).
+        # Native MaxiDOT field allows up to 16 chars and itself cuts >16 to first 14 + ".." (NOT an error).
+        f_body = self._smooth_font("body", int(round(14.0 * pitch)))
+        asc_px = f_body.metrics("ascent") or (14.0 * pitch)
+        icon_px = asc_px * 0.68
+        icon_slot = icon_px + asc_px * 0.20
 
-        asc_px = f_body.metrics("ascent") or target_cap
-        icon_px = asc_px * 0.88
-        icon_slot = icon_px + asc_px * 0.30
+        center_x = ox + (N_COLS / 2.0) * pitch
+        half_w = 45.5 * pitch  # max group span 91 dots centered -> ~2.5-dot margins at LCD sides
 
-        for idx_l, txt in enumerate(line_texts[:3]):
-            yc = oy + centers_r[idx_l] * pitch
+        vis_texts = []
+        overflow_flags = []
+        for idx_l in range(3):
+            txt = line_texts[idx_l] if idx_l < len(line_texts) else ""
             hx = icon_hexes[idx_l] if idx_l < len(icon_hexes) else ""
-            tx = x_left
-            if hx:
-                ph = self._smooth_icon_photo(hx, icon_px)
-                if ph is not None:
-                    c.create_image(x_left, yc, anchor="w", image=ph, tags="smooth_icon")
-                    tx = x_left + icon_slot
-            if txt:
-                kind_tag = "smooth_line_icon" if tx > x_left else "smooth_line_plain"
-                c.create_text(tx, yc, anchor="w", text=txt, fill=fg, font=f_body,
+            ph = self._smooth_icon_photo(hx, int(round(icon_px))) if hx else None
+            icon_ok = ph is not None
+
+            native_txt = maxidot_display_text(txt)
+            vis_txt, pixel_cut = self._fit_line_prefix(native_txt, icon_ok, f_body, icon_slot,
+                                                       center_x - half_w, center_x + half_w)
+            vis_texts.append(vis_txt)
+            # Flag only physical pixel overflow AFTER native 14+".." shortening (native ".." itself is normal).
+            overflow_flags.append(bool(pixel_cut))
+
+            yc = oy + centers_r[idx_l] * pitch
+            tw_px = f_body.measure(vis_txt) if vis_txt else 0.0
+            group_w = (icon_slot if icon_ok else 0.0) + tw_px
+            x0 = center_x - group_w / 2.0
+
+            if icon_ok:
+                c.create_image(x0, yc, anchor="w", image=ph, tags="smooth_icon")
+            if vis_txt:
+                kind_tag = "smooth_line_icon" if icon_ok else "smooth_line_plain"
+                c.create_text(x0 + (icon_slot if icon_ok else 0.0), yc, anchor="w", text=vis_txt, fill=fg, font=f_body,
                               tags=("smooth_line", kind_tag))
+            if pixel_cut:
+                bw = max(2.0, pitch * 0.75)
+                xr = center_x + half_w
+                c.create_rectangle(xr - bw, yc - asc_px * 0.40, xr, yc + asc_px * 0.40,
+                                   fill="#ffb020", outline="", tags="overflow_marker")
+
+        self._preview_vis_texts = vis_texts
+        self._preview_overflow_flags = overflow_flags
 
         # Middle band: small snowflake icon left of centered temperature `out_digits °C`
         try:
@@ -1137,11 +2026,13 @@ def selftest():
         assert poke[:4] == b"\x7fELF" and len(poke) == 2099552, len(poke)
         assert _hl.sha256(poke).hexdigest() == "ed1d09889a99373a9c6e25b840d5b4f8d228615107da3f68217050accf8fd4cd"
         assert _hl.sha256(z.read("cp_reset_check.sh")).hexdigest() == "754ac48af1685cc3dd0e8998fcbb65b925d957b96b0ef0fe14e0f7946b105171"
-        assert b"J13_ICONS" in z.read("toolbox.sh")
+        assert b"J25_STOCK" in z.read("toolbox.sh")
+        assert "de/clusterpatcher/CanReader.class" in jz.namelist()
+        assert b"CP_BUILD_TAG=J25_STOCK" in jz.read("de/clusterpatcher/StateProbe.class")
 
     # GUI widget structure
     root = tk.Tk()
-    root.geometry("1080x800+10+10")
+    root.geometry("1200x860+10+10")
     root.deiconify()
     app = App(root)
     assert app.rb_one.cget("text") == "Одна строка" and int(app.rb_one.cget("value")) == 1
@@ -1185,7 +2076,19 @@ def selftest():
             if app.mp_enable_var.get():
                 assert "mp_key=44" in cfg_gui and "mp_mode=long" in cfg_gui, cfg_gui
             for cb in app.src_boxes:
-                assert list(cb.cget("values")) == SRC_LABELS
+                assert cb in app.dd_frames and isinstance(cb, tk.Frame)
+    # Dropdown popup contains real checkbuttons for all sources (and no second-param combobox)
+    app.edit_page_var.set(1)
+    app.on_page_switch()
+    win_sel = app.open_param_menu(0)
+    root.update()
+    cb_texts = [w.cget("text") for w in win_sel.winfo_children()[0].winfo_children()[0].winfo_children() if isinstance(w, ttk.Checkbutton)]
+    if not cb_texts:
+        # walk all descendants for robustness against frame nesting
+        cb_texts = [w.cget("text") for w in _walk_widgets(win_sel) if isinstance(w, ttk.Checkbutton)]
+    assert set(cb_texts) == set(SRC_LABELS) and len(cb_texts) == len(SRC_LABELS), cb_texts
+    app._close_param_menu()
+    root.update()
 
     # Custom text visibility & independence per page, preview matches custom text
     app.mp_enable_var.set(True)
@@ -1309,6 +2212,13 @@ def selftest():
     cfg_lat, _ = app.get_config_and_tokens()
     assert "labels=latin" in cfg_lat and "labels=ru" not in cfg_lat
     assert app._value_text("oil") == "Oil: 36 °C" and app._value_text("speed") == "Spd: 68 km/h"
+    assert app._value_text("coolant") == "Cool: 91 °C" and app._value_text("coolant") != "ОЖ: 91 °C"
+    _saved_lm = app.labels_lang_var.get()
+    app.labels_lang_var.set(LABEL_LANGS[0][0])
+    assert app._value_text("coolant") == "ОЖ: 91 °C" and app._value_text("volt") == "АКБ: 14.2 В"
+    assert app._value_text("ic:F7FA:volt") == "14.2 В", app._value_text("ic:F7FA:volt")
+    app.labels_lang_var.set(_saved_lm)
+    assert app.labels_lang_var.get() == _saved_lm
     assert app._value_text("range") == "Range: 270 km" and app._value_text("steer") == "Wheel: 22°"
 
     # Glyph coverage: every possible built-in preview text (RU & LAT) and custom text renders with real glyphs
@@ -1433,28 +2343,510 @@ def selftest():
     assert len(app.canvas.find_withtag("lcd_rule")) == 3
     assert app.mock_label.cget("text") == "MaxiDOT"
     _toks_sm = app.get_config_and_tokens()[1][:3]
-    _exp_sm = [app._value_text(t) for t in _toks_sm]
     _line_items_sm = sorted(app.canvas.find_withtag("smooth_line"),
                             key=lambda it: app.canvas.coords(it)[1])
     _got_sm = [app.canvas.itemcget(it, "text") for it in _line_items_sm]
-    _exp_nonempty = [s for s in _exp_sm if s]
+    _exp_nonempty = [s for s in app._preview_vis_texts if s]
     assert _got_sm == _exp_nonempty, (_got_sm, _exp_nonempty)
-    # Icon images and plain text left edges must align at x_left (icon never further left)
+    # Fixed font size across all drawn lines (preview must NOT shrink font to fit long text)
+    _fonts_sm = set(str(app.canvas.itemcget(it, "font")) for it in _line_items_sm)
+    assert len(_fonts_sm) == 1, ("preview font must be fixed size", _fonts_sm)
+    # Plain lines are CENTERED on LCD center; lines never overlap vertically
     _bg_b = app.canvas.bbox("lcd_bg")
     _pitch_sm = (_bg_b[2] - _bg_b[0]) / N_COLS
-    _expected_xl = _bg_b[0] + 11.0 * _pitch_sm
-    for it in app.canvas.find_withtag("smooth_icon"):
-        assert abs(app.canvas.coords(it)[0] - _expected_xl) < 1.5, (app.canvas.coords(it)[0], _expected_xl)
+    _cx_lcd = (_bg_b[0] + _bg_b[2]) / 2.0
     for it in app.canvas.find_withtag("smooth_line_plain"):
-        assert abs(app.canvas.coords(it)[0] - _expected_xl) < 1.5, (app.canvas.coords(it)[0], _expected_xl)
-    for it in app.canvas.find_withtag("smooth_line_icon"):
-        assert app.canvas.coords(it)[0] > _expected_xl + 5
+        b = app.canvas.bbox(it)
+        assert abs((b[0] + b[2]) / 2.0 - _cx_lcd) < _pitch_sm * 2.5, ("plain line not centered", (b[0]+b[2])/2.0, _cx_lcd)
+    _sbbs = sorted([app.canvas.bbox(it) for it in app.canvas.find_withtag("smooth_line")], key=lambda b: b[1])
+    for _a, _b in zip(_sbbs, _sbbs[1:]):
+        assert _a[3] <= _b[1] + 1, ("preview lines vertically overlap", _sbbs)
+
+    # --- J22 icon-button tied to Значок checkbox, custom/empty Подп. text semantics, Единицы измерения ---
+    # 1) Pure compose/parse round-trip matrix across Значок / Текст / Единицы combinations
+    for toks_p, hx, sic, stx, l1, l2, sp, un in [
+        (["oil"], "", False, False, "", "", "/", True),
+        (["coolant"], "", False, True, "", "", "/", True),
+        (["coolant"], "F7F1", True, True, "", "", "/", True),
+        (["coolant"], "F7F1", True, False, "", "", "/", True),
+        (["coolant"], "", False, True, "", "", "/", False),
+        (["coolant"], "", False, False, "", "", "/", False),
+        (["cons2"], "F7EA", True, True, "", "", "/", True),
+        (["oil", "coolant"], "", False, True, "М:", "ОЖ:", "/", True),
+        (["oil", "coolant"], "", False, True, "М:", "ОЖ:", "/", False),
+        (["oil", "coolant"], "", False, False, "", "", " / ", True),
+        (["oil", "coolant"], "", False, False, "", "", " | ", False),
+        (["oil", "coolant"], "F7E9", True, True, "", "ОЖ:", " / ", True),
+        (["volt", "cons2"], "F7E9", True, False, "", "", "/", False),
+    ]:
+        tok_c = compose_selected_line_token(toks_p, hx, show_icon=sic, show_text=stx,
+                                            lbl1=l1, lbl2=l2, sep=sp, units=un)
+        parsed_c = parse_composed_line_token(tok_c)
+        assert parsed_c["tokens"] == toks_p, (toks_p, tok_c, parsed_c)
+        assert parsed_c["icon_hex"] == (hx if (sic and hx in CI.BITMAPS) else ""), (tok_c, parsed_c)
+        assert parsed_c["show_icon"] == (sic and hx in CI.BITMAPS), (sic, hx, parsed_c)
+        assert parsed_c["show_text"] == stx, (stx, tok_c, parsed_c)
+        assert parsed_c["units"] == un, (un, tok_c, parsed_c)
+        assert parsed_c["lbl1"] == l1, (l1, tok_c, parsed_c)
+        if len(toks_p) >= 2:
+            assert parsed_c["second_tok"] == toks_p[1], (toks_p, parsed_c)
+            assert parsed_c["lbl2"] == l2 and parsed_c["sep"] == sp, (l2, sp, parsed_c)
+        if tok_c.startswith("m:"):
+            assert all(len(p) > 2 for p in tok_c[2:].split("|")), tok_c
+
+    assert compose_selected_line_token(["cons2"], "F7EA", show_icon=True, show_text=True, units=True) == "ic:F7EA:cons2"
+    assert compose_selected_line_token(["cons2"], "", show_icon=False, show_text=False, units=True) == "cons2"
+    assert CI.DEFAULT_ICON_BY_TOKEN.get("volt", "") == "", "Battery icon must not be default for volt"
+
+    # 2) Popup checkbuttons: toggle 1..2 params, max 2 and min 1 enforced, Подп.2 fully hidden when <2
+    app.edit_page_var.set(1)
+    app.mp_pages_var.set(3)
+    app.mp_enable_var.set(True)
+    app.num_lines.set(3)
+    app.on_mp_pages_change()
+    app.set_line_params(1, 0, ["Температура масла"])
+    app.lbl1_vars[(1, 0)].set("")
+    root.update()
+
+    def is_shown(w):
+        return bool(w.winfo_manager()) and bool(w.winfo_ismapped())
+
+    assert not is_shown(app.lbl2_entries[0]) and app.lbl2_entries[0].winfo_manager() == ""
+    assert app.lbl2_labels[0].winfo_manager() == "" and app.sep_entries[0].winfo_manager() == ""
+    # Icon-pick button sits INSIDE sub-row right after Значок checkbox and BEFORE Текст
+    assert app.icon_chips[0].master is app.subopt_frames[0][0], "icon chip must live in sub-row, not top row"
+    assert app.icon_on_checks[0].cget("text") == "Значок" and app.text_on_checks[0].cget("text") == "Текст"
+    x_ic = app.icon_on_checks[0].winfo_rootx()
+    x_chip = app.icon_chips[0].winfo_rootx()
+    x_tx = app.text_on_checks[0].winfo_rootx()
+    x_l1 = app.lbl1_labels[0].winfo_rootx()
+    assert x_ic < x_chip < x_tx < x_l1, (x_ic, x_chip, x_tx, x_l1)
+    r_opt_children_txt = [w.cget("text") for w in app.subopt_frames[0][0].winfo_children()
+                          if isinstance(w, ttk.Checkbutton)]
+    assert r_opt_children_txt == ["Значок", "Текст"], r_opt_children_txt
+
+    # Icon button inactive while Значок unchecked: no bitmap, arrow cursor, click does NOT open picker
+    app.icon_on_vars[(1, 0)].set(False)
+    app.on_line_opt_change()
+    root.update()
+    assert app.icon_chips[0].cget("cursor") == "arrow" and app.icon_chips[0].cget("text") == "нет"
+    assert str(app.icon_chips[0].cget("image")) == ""
+    assert app._on_chip_click(0) is None
+    app.icon_chips[0].event_generate("<Button-1>", x=3, y=3)
+    root.update()
+    pk_open = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)
+               and str(w.title()).startswith("Значок приборки")]
+    assert not pk_open, "picker must NOT open when Значок checkbox is off"
+
+    # Tick Значок via real Checkbutton invoke -> icon auto-chosen, button becomes active with real bitmap
+    app.icon_on_checks[0].invoke()
+    root.update()
+    assert app.icon_on_vars[(1, 0)].get() is True and app.page_icons[1][0] in CI.BITMAPS
+    assert app.icon_chips[0].cget("cursor") == "hand2" and str(app.icon_chips[0].cget("image")) != ""
+    win_pk2 = app._on_chip_click(0)
+    assert win_pk2 is not None and win_pk2.winfo_exists(), "icon button must open picker when Значок ON"
+    win_pk2.destroy()
+    # Untick Значок again -> inactive immediately
+    app.icon_on_checks[0].invoke()
+    root.update()
+    assert app.icon_on_vars[(1, 0)].get() is False and app.icon_chips[0].cget("cursor") == "arrow"
+
+    # Checkbox dropdown popup selection rules still intact
+    win_p = app.open_param_menu(0)
+    root.update()
+    cb_by_lbl = {w.cget("text"): w for w in _walk_widgets(win_p) if isinstance(w, ttk.Checkbutton)}
+    cb_by_lbl["Температура ОЖ"].invoke(); root.update()
+    assert app._selected_labels(1, 0) == ["Температура масла", "Температура ОЖ"]
+    assert is_shown(app.lbl2_entries[0]) and is_shown(app.lbl2_labels[0])
+    assert app.lbl2_labels[0].winfo_rootx() > app.lbl1_labels[0].winfo_rootx()
+    cb_by_lbl["Скорость автомобиля"].invoke(); root.update()
+    assert app._selected_labels(1, 0) == ["Температура масла", "Температура ОЖ"], "3rd param must be blocked"
+    assert not win_p.tk.globalgetvar(cb_by_lbl["Скорость автомобиля"].cget("variable"))
+    cb_by_lbl["Температура масла"].invoke(); root.update()
+    assert app.lbl2_entries[0].winfo_manager() == "" and app.lbl2_labels[0].winfo_manager() == ""
+    cb_by_lbl["Температура ОЖ"].invoke(); root.update()
+    assert app._selected_labels(1, 0) == ["Температура ОЖ"] and win_p.tk.globalgetvar(cb_by_lbl["Температура ОЖ"].cget("variable"))
+    app._close_param_menu()
+
+    # 3) Текст checkbox semantics: ON -> custom Подп.k label (empty allowed, NO default label); OFF -> default label
+    app.set_line_params(1, 0, ["Температура ОЖ"])
+    app.lbl1_vars[(1, 0)].set("")
+    app.icon_on_vars[(1, 0)].set(False)
+    app.text_on_vars[(1, 0)].set(False)
+    app.units_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    root.update()
+    _, tk_def = app.get_config_and_tokens()
+    assert tk_def[0] == "coolant" and app._value_text(tk_def[0]) == "ОЖ: 91 °C", (tk_def[0], app._value_text(tk_def[0]))
+    assert str(app.lbl1_entries[0].cget("state")) == "disabled", "Подп.1 disabled when Текст OFF (default label used)"
+
+    # Текст ON + Подп.1 empty -> NO default name substituted, bare value with units
+    app.text_on_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    _, tk_cust_empty = app.get_config_and_tokens()
+    assert app._value_text(tk_cust_empty[0]) == "91 °C", ("empty custom label must not insert ОЖ:", app._value_text(tk_cust_empty[0]))
+    assert str(app.lbl1_entries[0].cget("state")) == "normal"
+
+    # Текст ON + custom label -> custom label + value
+    app.lbl1_vars[(1, 0)].set("Т: ")
+    app.refresh_preview()
+    _, tk_cust = app.get_config_and_tokens()
+    assert app._value_text(tk_cust[0]) == "Т: 91 °C", app._value_text(tk_cust[0])
+
+    # Значок ON + Текст OFF -> icon + DEFAULT label (ОЖ: 91 °C), Значок ON + Текст ON + empty Подп.1 -> ic: icon+bare value
+    app.lbl1_vars[(1, 0)].set("")
+    app.text_on_vars[(1, 0)].set(False)
+    app.icon_on_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    _, tk_ic_def = app.get_config_and_tokens()
+    assert tk_ic_def[0].startswith("i:"), tk_ic_def[0]
+    body_ic_def = _unhex_u8(_split_hex_pair(tk_ic_def[0], "i:")[1])
+    assert app._value_text(body_ic_def) == "ОЖ: 91 °C", app._value_text(body_ic_def)
+
+    # 4) Единицы измерения checkbox ON by default, OFF strips units in all modes
+    assert app.units_checks[0].cget("text") == "Единицы измерения"
+    assert app.units_vars[(1, 0)].get() is True  # still True from earlier default unless changed
+    app.units_vars[(1, 0)].set(False)
+    # icon ON + Текст OFF -> ОЖ: 91 without °C
+    app.text_on_vars[(1, 0)].set(False)
+    app.on_line_opt_change()
+    _, tk_u_off_def = app.get_config_and_tokens()
+    body_u_def = _unhex_u8(_split_hex_pair(tk_u_off_def[0], "i:")[1])
+    assert app._value_text(body_u_def) == "ОЖ: 91", app._value_text(body_u_def)
+    # Текст ON + empty Подп.1 + no units + Значок OFF -> just 91
+    app.icon_on_vars[(1, 0)].set(False)
+    app.text_on_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    _, tk_u_off_bare = app.get_config_and_tokens()
+    assert app._value_text(tk_u_off_bare[0]) == "91", app._value_text(tk_u_off_bare[0])
+    # Units toggle persists across parameter change; check volt & cons2 unitless formatting
+    app.set_line_params(1, 0, ["Напряжение бортсети"])
+    assert app.units_vars[(1, 0)].get() is False, "units checkbox choice must persist on param change"
+    app.text_on_vars[(1, 0)].set(False); app.icon_on_vars[(1, 0)].set(False); app.on_line_opt_change()
+    assert app._value_text(app.get_config_and_tokens()[1][0]) == "АКБ: 14.2"
+    app.text_on_vars[(1, 0)].set(True); app.lbl1_vars[(1, 0)].set(""); app.on_line_opt_change()
+    assert app._value_text(app.get_config_and_tokens()[1][0]) == "14.2"
+    app.set_line_params(1, 0, ["Средний расход (долгосрочный)"])
+    app.icon_on_vars[(1, 0)].set(False); app.text_on_vars[(1, 0)].set(False); app.on_line_opt_change()
+    assert app._value_text(app.get_config_and_tokens()[1][0]) == "Ср: 7.4"
+    app.units_vars[(1, 0)].set(True)
+
+    # Preview canvas: icon ON + Текст OFF draws icon bitmap and clean text without PUA in text items
+    app.set_line_params(1, 0, ["Температура ОЖ"])
+    app.icon_on_vars[(1, 0)].set(True)
+    app.text_on_vars[(1, 0)].set(False)
+    app.units_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    root.update()
+    _s_texts = [app.canvas.itemcget(it, "text") for it in app.canvas.find_withtag("smooth_line")]
+    assert all(chr(0xF7F1) not in st and chr(0xF7E9) not in st and chr(0xF7EA) not in st for st in _s_texts), _s_texts
+    assert len(app.canvas.find_withtag("smooth_icon")) >= 1
+
+    # 5) MaxiDOT width budget & overflow indicator + no overlap of warn label and units checkbox
+    app.set_line_params(1, 0, ["Напряжение бортсети"])
+    app.text_on_vars[(1, 0)].set(False)
+    app.icon_on_vars[(1, 0)].set(False)
+    app.on_line_opt_change()
+    root.update()
+    assert app._preview_overflow_flags[0] is False and app.line_warn_vars[0].get() == ""
+    n_markers_short = len(app.canvas.find_withtag("overflow_marker"))
+
+    # Field-proven native truncation exactness (photo 1: 17-char -> "A 38 °C | М 54.."; photo 2 -> "Bury Me A G (f..")
+    assert maxidot_display_text("A 38 °C | М 54 °C") == "A 38 °C | М 54.."
+    assert maxidot_display_text("Bury Me A G (feat. Thug Life)") == "Bury Me A G (f.."
+    assert maxidot_display_text("Ср: 14.5 л/100") == "Ср: 14.5 л/100"
+    assert len(maxidot_display_text("A 38 °C | М 54 °C")) == 16
+
+    # Load exact user stick conf -> lines 1/2 tokens round-trip byte-identical and preview matches photo layout
+    stick_conf = (
+        "# ClusterPatcher config\n"
+        "line1=m:t:4120|v:6f696c|t:207c20|t:d09c20|v:636f6f6c616e74\n"
+        "line2=v:7370656564\n"
+        "line3=stock\n"
+        "labels=ru\nwire_layout=pq\n"
+        "page2_line1=m:t:52504d3a20|v:72706d\n"
+        "page2_line2=m:t:547572626f3a20|v:626f6f7374\n"
+        "page2_line3=volt\n"
+        "mp_enable=1\nmp_pages=3\nmp_key=44\nmp_mode=long\n"
+        "page3_line1=stock\npage3_line2=title\npage3_line3=artist\n"
+        "slog_reader=1\n"
+    )
+    app.load_conf_text_into_gui(stick_conf)
+    app.edit_page_var.set(1); app.on_page_switch()
+    root.update()
+    t_st1 = app._line_token_for(1, 0)
+    t_st2 = app._line_token_for(1, 1)
+    assert t_st1 == "m:t:4120|v:6f696c|t:207c20|t:d09c20|v:636f6f6c616e74", ("stick line1 changed", t_st1)
+    assert t_st2 == "v:7370656564", ("stick line2 changed", t_st2)
+    s_l1_full = app._value_text(t_st1)
+    s_l1_cut = app._preview_vis_texts[0]
+    assert len(s_l1_full) > 16 and s_l1_cut == s_l1_full[:14] + ".." and len(s_l1_cut) == 16 and s_l1_cut.endswith(".."), (s_l1_full, s_l1_cut)
+    assert app._preview_overflow_flags[0] is False and app.line_warn_vars[0].get() == "", "normal native 14+.. line must NOT raise обрежется warning"
+    # Drawn line 1 text on canvas equals shortened string and is centered horizontally
+    _l_items = sorted(app.canvas.find_withtag("smooth_line"), key=lambda it: app.canvas.coords(it)[1])
+    assert app.canvas.itemcget(_l_items[0], "text") == s_l1_cut
+    _b0 = app.canvas.bbox(_l_items[0])
+    _bg_b0 = app.canvas.bbox("lcd_bg")
+    _cx0 = (_bg_b0[0] + _bg_b0[2]) / 2.0
+    _p0 = (_bg_b0[2] - _bg_b0[0]) / N_COLS
+    assert abs((_b0[0] + _b0[2]) / 2.0 - _cx0) < _p0 * 2.5, ("photo line 1 not centered in preview", _b0, _cx0)
+
+    # Pixel overflow warning still works when even 16-char (14+'..') string is physically wider than LCD band
+    n_markers_short = len(app.canvas.find_withtag("overflow_marker"))
+    app.set_line_params(1, 0, ["Температура масла"])
+    app.lbl1_vars[(1, 0)].set("М" * 30)
+    app.text_on_vars[(1, 0)].set(True); app.icon_on_vars[(1, 0)].set(False); app.units_vars[(1, 0)].set(True)
+    app.on_line_opt_change()
+    root.update()
+    assert app._preview_overflow_flags[0] is True and app.line_warn_vars[0].get() == "обрежется", (app._preview_vis_texts, app._preview_overflow_flags)
+    assert app.line_warn_labels[0].winfo_width() + 2 >= app.line_warn_labels[0].winfo_reqwidth()
+    assert app.line_warn_labels[0].winfo_rootx() + app.line_warn_labels[0].winfo_width() <= app.units_checks[0].winfo_rootx() + 2
+    assert app.units_checks[0].winfo_width() + 2 >= app.units_checks[0].winfo_reqwidth(), "units checkbox text clipped"
+    assert len(app.canvas.find_withtag("overflow_marker")) > n_markers_short
+    # Every mapped child of r_top (incl units checkbox & warn label & dropdown) stays inside row bounds
+    row_r0 = app.line_rows[0].winfo_rootx() + app.line_rows[0].winfo_width()
+    for ch in app.units_checks[0].master.winfo_children():
+        if ch.winfo_ismapped():
+            assert ch.winfo_rootx() + ch.winfo_width() <= row_r0 + 2, ("r_top widget overflows row width", ch.winfo_class())
+
+    # Stress config over 3 pages x 3 lines of 2-param tokens stays well under Java MAX_FILE_BYTES (8192)
+    app.set_line_params(1, 1, ["Температура масла", "Температура ОЖ"])
+    app.set_line_params(1, 2, ["Запас хода", "Скорость автомобиля"])
+    app.set_line_params(2, 0, ["Наддув турбины", "Напряжение бортсети"])
+    app.set_line_params(2, 1, ["Пробег поездки", "Время поездки"])
+    app.set_line_params(3, 0, ["Обороты двигателя", "Угол поворота руля"])
+    app.text_on_vars[(1, 1)].set(True)
+    app.lbl1_vars[(1, 1)].set("Масло двигателя: ")
+    app.lbl2_vars[(1, 1)].set("Температура ОЖ: ")
+    cfg_stress, _ = app.get_config_and_tokens()
+    assert len(cfg_stress.encode("utf-8")) < 8000
+
+    # Restore clean page 1 defaults
+    app.set_line_params(1, 0, ["Температура масла"])
+    app.lbl1_vars[(1, 0)].set("")
+    app.lbl2_vars[(1, 0)].set("")
+    app.units_vars[(1, 0)].set(True)
+    app.on_icon_picked(0, "")
+    app.on_change()
+    root.update()
+
+    # Layout non-overlap & non-clipping of new sub-row widgets and section 4 vs bottom bar
+    for i in range(3):
+        for lw in app.subopt_frames[i]:
+            assert lw.winfo_ismapped() or (i > 0 and app.num_lines.get() == 1), "subopt frame should be mapped for active lines"
+            for ch in lw.winfo_children():
+                if isinstance(ch, ttk.Label) and ch.winfo_ismapped():
+                    assert ch.winfo_width() + 2 >= ch.winfo_reqwidth(), ("label clipped in subrow", ch.cget("text"), ch.winfo_width(), ch.winfo_reqwidth())
+        # subrow children must stay inside row horizontal bounds
+        row_r = app.line_rows[i].winfo_rootx() + app.line_rows[i].winfo_width()
+        for fr in app.subopt_frames[i]:
+            for ch in fr.winfo_children():
+                if ch.winfo_ismapped():
+                    assert ch.winfo_rootx() + ch.winfo_width() <= row_r + 2, ("subrow widget overflows row width", ch.winfo_class(), ch.winfo_rootx() + ch.winfo_width(), row_r)
+    # Section 4 must not be vertically clipped or pushed under bottom bar (bot_left = build_btn.master)
+    bot_left = app.build_btn.master
+    f4_bottom = app.f_extra.winfo_y() + app.f_extra.winfo_height()
+    assert app.f_extra.winfo_height() >= app.f_extra.winfo_reqheight() - 1, ("section 4 vertically clipped", app.f_extra.winfo_height(), app.f_extra.winfo_reqheight())
+    assert f4_bottom <= bot_left.winfo_y() - 2, ("section 4 overlaps bottom bar", f4_bottom, bot_left.winfo_y(), root.winfo_geometry())
+
+    # --- J23 tests: RPM об/мин unit, new CAN params, smart radio checkbox, config load round-trip ---
+    assert LABEL_TO_TOKEN.get("Нагрузка генератора (DFM)") == "dfm"
+    assert LABEL_TO_TOKEN.get("Мощность двигателя (CAN)") == "power"
+    assert LABEL_TO_TOKEN.get("Момент на валу (CAN)") == "torque"
+    assert LABEL_TO_TOKEN.get("Поперечное ускорение G (CAN)") == "latg"
+    assert LABEL_TO_TOKEN.get("Температура масла из CAN") == "oilcan"
+    assert LABEL_TO_TOKEN.get("Обороты двигателя из CAN") == "rpmcan"
+    assert "об/мин" in app._value_text("rpm")
+    app.labels_lang_var.set(LABEL_LANGS[0][0])
+    assert app._value_text("rpm") == "Обороты: 817 об/мин", app._value_text("rpm")
+    assert app._value_text("w:" + _u8_hex("rpm")) == "Обороты: 817", app._value_text("w:" + _u8_hex("rpm"))
+    assert app._value_text("u:" + _u8_hex("rpm")) == "817", app._value_text("u:" + _u8_hex("rpm"))
+    assert app._value_text("w:" + _u8_hex("dfm")) == "Ген: 44"
+    assert app._value_text("u:" + _u8_hex("power")) == "42.5"
+    assert app._value_text("u:" + _u8_hex("torque")) == "128"
+    assert app._value_text("u:" + _u8_hex("latg")) == "0.25"
+    app.labels_lang_var.set(LABEL_LANGS[1][0])
+    assert app._value_text("rpm") == "RPM: 817 rpm" and app._value_text("u:" + _u8_hex("rpm")) == "817"
+    app.labels_lang_var.set(LABEL_LANGS[0][0])
+    # Default icon-free default check on 'Текст' for custom labels with new tokens
+    for nt in ("dfm", "power", "torque", "latg", "oilcan", "rpmcan"):
+        assert CI.DEFAULT_ICON_BY_TOKEN.get(nt, "") == ""
+
+    # Smart radio is ALWAYS-ON built-in default on radio: NO checkbox in GUI, NO smart_radio key in conf
+    assert not hasattr(app, "chk_smart_radio") and not hasattr(app, "smart_radio_var"), "smart radio checkbox must be removed"
+    assert app.rb_three.cget("text") == "Три строки"
+    _cfg_sm_def, _ = app.get_config_and_tokens()
+    assert "smart_radio" not in _cfg_sm_def, _cfg_sm_def
+
+    # Load-config chip non-clipped & single-Button invariant still true
+    assert app.load_cfg_chip.cget("text") == "Загрузить конфиг..."
+    root.update()
+    assert app.load_cfg_chip.winfo_width() + 2 >= app.load_cfg_chip.winfo_reqwidth()
+    rll_box = app.load_cfg_chip.master
+    assert app.load_cfg_chip.winfo_rootx() + app.load_cfg_chip.winfo_width() <= rll_box.winfo_rootx() + rll_box.winfo_width() + 2
+
+    # Rich varied configuration in main app, then load into BRAND-NEW App via .conf AND via .zip
+    app.mp_enable_var.set(True)
+    app.mp_pages_var.set(3)
+    app.num_lines.set(3)
+    app.on_mp_pages_change()
+    app.target_var.set(TARGET_MODES[0][1])  # pq_zr -> wire_layout=pq
+    app.labels_lang_var.set(LABEL_LANGS[0][0])
+    app.auto_clear_var.set(False)
+    app.dbg_log_var.set(False)
+    app.key_choice_var.set(WHEEL_KEYS[3][0])  # arrow down key 39
+
+    app.set_line_params(1, 0, ["Температура масла", "Температура ОЖ"])
+    app.icon_on_vars[(1, 0)].set(True); app.page_icons[1][0] = "F7E9"
+    app.text_on_vars[(1, 0)].set(True)
+    app.units_vars[(1, 0)].set(False)
+    app.lbl1_vars[(1, 0)].set("М:"); app.lbl2_vars[(1, 0)].set("ОЖ:")
+    app.sep_vars[(1, 0)].set("/")
+
+    app.set_line_params(1, 1, ["Обороты двигателя"])
+    app.icon_on_vars[(1, 1)].set(False); app.text_on_vars[(1, 1)].set(False); app.units_vars[(1, 1)].set(True)
+
+    app.set_line_params(1, 2, ["Нагрузка генератора (DFM)"])
+    app.icon_on_vars[(1, 2)].set(True); app.page_icons[1][2] = "F7EA"
+    app.text_on_vars[(1, 2)].set(True); app.units_vars[(1, 2)].set(True)
+    app.lbl1_vars[(1, 2)].set("Г:")
+
+    app.set_line_params(2, 0, ["Исполнитель+трек"])
+    app.icon_on_vars[(2, 0)].set(False); app.text_on_vars[(2, 0)].set(False)
+
+    app.set_line_params(2, 1, ["Момент на валу (CAN)", "Мощность двигателя (CAN)"])
+    app.icon_on_vars[(2, 1)].set(True); app.page_icons[2][1] = "F7F1"
+    app.text_on_vars[(2, 1)].set(False); app.units_vars[(2, 1)].set(False)
+    app.sep_vars[(2, 1)].set(" / ")
+
+    app.set_line_params(2, 2, ["Поперечное ускорение G (CAN)"])
+    app.icon_on_vars[(2, 2)].set(False); app.text_on_vars[(2, 2)].set(True); app.units_vars[(2, 2)].set(True)
+    app.lbl1_vars[(2, 2)].set("")
+
+    app.set_line_params(3, 0, [CUSTOM_LABEL])
+    app.custom_text_vars[(3, 0)].set("Altea 2012")
+    app.icon_on_vars[(3, 0)].set(False); app.text_on_vars[(3, 0)].set(False)
+
+    app.set_line_params(3, 1, ["Температура масла из CAN"])
+    app.icon_on_vars[(3, 1)].set(False); app.text_on_vars[(3, 1)].set(True); app.units_vars[(3, 1)].set(True)
+    app.lbl1_vars[(3, 1)].set("МаслCAN: ")
+
+    app.set_line_params(3, 2, ["Обороты двигателя из CAN"])
+    app.icon_on_vars[(3, 2)].set(False); app.text_on_vars[(3, 2)].set(False); app.units_vars[(3, 2)].set(False)
+
+    app.edit_page_var.set(1)
+    app.on_page_switch()
+    cfg_saved, toks_saved = app.get_config_and_tokens()
+    assert "smart_radio" not in cfg_saved and "wire_layout=pq" in cfg_saved and "dtc_clear_auto=0" in cfg_saved
+    assert "mp_key=39" in cfg_saved and "mp_pages=3" in cfg_saved
+
+    conf_file = os.path.join(tmp, "saved_user.conf")
+    open(conf_file, "wb").write(cfg_saved.encode("utf-8"))
+    zip_file = os.path.join(tmp, "saved_patch.zip")
+    write_bundle_zip(zip_file, cfg_saved)
+
+    # Load .conf into fresh App via on_load_config_click (mock dialog & messageboxes)
+    r2 = tk.Tk()
+    r2.geometry("1200x860+30+30")
+    app2 = App(r2)
+    r2.update()
+    saved_ask = filedialog.askopenfilename
+    saved_info = messagebox.showinfo
+    saved_err = messagebox.showerror
+    infos2, errs2 = [], []
+    try:
+        filedialog.askopenfilename = lambda **kw: conf_file
+        messagebox.showinfo = lambda t, m, **kw: infos2.append(m)
+        messagebox.showerror = lambda t, m, **kw: errs2.append(m)
+        res_load = app2.on_load_config_click()
+    finally:
+        filedialog.askopenfilename = saved_ask
+        messagebox.showinfo = saved_info
+        messagebox.showerror = saved_err
+    r2.update()
+    assert res_load is True and not errs2 and len(infos2) == 1, (res_load, errs2)
+    cfg_l2, toks_l2 = app2.get_config_and_tokens()
+    kv_s = dict(ln.split("=", 1) for ln in cfg_saved.splitlines() if "=" in ln)
+    kv_l = dict(ln.split("=", 1) for ln in cfg_l2.splitlines() if "=" in ln)
+    for lk in ("line1", "line2", "line3", "page2_line1", "page2_line2", "page2_line3",
+               "page3_line1", "page3_line2", "page3_line3", "mp_key", "mp_pages", "mp_enable",
+               "labels", "wire_layout", "dtc_clear_auto"):
+        assert kv_l.get(lk) == kv_s.get(lk), ("round-trip line key mismatch", lk, kv_s.get(lk), kv_l.get(lk))
+    # Check per-line UI option states restored exactly
+    assert app2.lbl1_vars[(1, 0)].get() == "М:" and app2.lbl2_vars[(1, 0)].get() == "ОЖ:"
+    assert app2.units_vars[(1, 0)].get() is False and app2.units_vars[(1, 1)].get() is True
+    assert app2.text_on_vars[(2, 1)].get() is False and app2.units_vars[(2, 1)].get() is False
+    assert app2.page_icons[2][1] == "F7F1" and app2.icon_on_vars[(2, 1)].get() is True
+    assert app2.custom_text_vars[(3, 0)].get() == "Altea 2012"
+    assert app2.key_choice_var.get() == WHEEL_KEYS[3][0] and app2.target_var.get() == TARGET_MODES[0][1]
+    assert app2.auto_clear_var.get() is False
+
+    # Load .zip into another fresh App -> identical lines too
+    r3 = tk.Tk()
+    r3.geometry("1200x860+40+40")
+    app3 = App(r3)
+    r3.update()
+    try:
+        filedialog.askopenfilename = lambda **kw: zip_file
+        messagebox.showinfo = lambda t, m, **kw: None
+        messagebox.showerror = lambda t, m, **kw: errs2.append(m)
+        res_zip = app3.on_load_config_click()
+    finally:
+        filedialog.askopenfilename = saved_ask
+        messagebox.showinfo = saved_info
+        messagebox.showerror = saved_err
+    assert res_zip is True and not errs2, (res_zip, errs2)
+    cfg_l3, _ = app3.get_config_and_tokens()
+    for lk in ("line1", "line2", "line3", "page2_line1", "page2_line2", "page2_line3", "page3_line1", "page3_line2", "page3_line3"):
+        lkey = [ln for ln in cfg_l3.splitlines() if ln.startswith(lk + "=")][0].split("=", 1)[1]
+        assert lkey == kv_s[lk], ("zip round-trip mismatch", lk, lkey, kv_s[lk])
+
+    # Transactional failure: garbage conf must NOT change app2 settings
+    bad_file = os.path.join(tmp, "bad.conf")
+    open(bad_file, "wb").write(b"hello\nfoo=bar\n")
+    before_bad = app2.get_config_and_tokens()[0]
+    try:
+        filedialog.askopenfilename = lambda **kw: bad_file
+        messagebox.showerror = lambda t, m, **kw: errs2.append(m)
+        messagebox.showinfo = lambda t, m, **kw: None
+        res_bad = app2.on_load_config_click()
+    finally:
+        filedialog.askopenfilename = saved_ask
+        messagebox.showinfo = saved_info
+        messagebox.showerror = saved_err
+    after_bad = app2.get_config_and_tokens()[0]
+    assert res_bad is False and before_bad == after_bad and errs2, "bad config must not mutate GUI"
+
+    # Unknown token from hand-made conf survives losslessly + pq target without wire_layout
+    unk_file = os.path.join(tmp, "unk.conf")
+    open(unk_file, "wb").write(b"line1=my_custom_can_tok\nline2=empty\nline3=empty\nlabels=latin\nmp_enable=0\n")
+    app2.load_conf_text_into_gui(open(unk_file, "r", encoding="utf-8").read())
+    assert app2.current_target_code() == "pq" and app2.num_lines.get() == 1
+    assert app2._line_token_for(1, 0) == "my_custom_can_tok", app2._line_token_for(1, 0)
+
+    # pq target round-trip (no wire_layout in conf) + smart_radio OFF round-trip
+    app3.target_var.set(TARGET_MODES[1][1])  # plain pq
+    app3.num_lines.set(1)
+    app3.on_change()
+    cfg_pq, _ = app3.get_config_and_tokens()
+    assert "wire_layout" not in cfg_pq and "smart_radio" not in cfg_pq
+    app2.load_conf_text_into_gui(cfg_pq)
+    cfg_pq_back, _ = app2.get_config_and_tokens()
+    assert "wire_layout" not in cfg_pq_back and "smart_radio" not in cfg_pq_back and app2.num_lines.get() == 1 and app2.current_target_code() == "pq"
+
+    r2.destroy()
+    r3.destroy()
+    root.update()
+
+    # Restore main app clean-ish state so later fresh-root checks unaffected
+    app.auto_clear_var.set(True)
+    app.labels_lang_var.set(LABEL_LANGS[0][0])
 
     root.destroy()
     shutil.rmtree(tmp, ignore_errors=True)
     # First-open preview size check in a brand-new fresh root: after one root.update() mockup must be large and centered
     r_fresh = tk.Tk()
-    r_fresh.geometry("1080x800+10+10")
+    r_fresh.geometry("1200x860+10+10")
     r_fresh.update()
     app_f = G_fresh = None
     import importlib as _il

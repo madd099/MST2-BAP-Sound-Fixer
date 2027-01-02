@@ -40,7 +40,7 @@ CPU_TMP=/tsd/var/cpu_ti_new.conf
 NEW_DELAY=20000
 START_CHANGED=0
 LOG_FILE="$DIAGDIR/install_log.txt"
-EXPECTED_JAR_TAG="J13_ICONS"
+EXPECTED_JAR_TAG="J25_STOCK"
 log_msg() {
 	echo "$@" >> "$LOG_FILE"
 }

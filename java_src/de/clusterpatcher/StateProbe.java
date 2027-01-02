@@ -29,7 +29,7 @@ public final class StateProbe {
     }
 
     public static void heartbeat(Object ctx) {
-        if (!_buildTagLogged) { _buildTagLogged = true; try { Diag.log("CP_BUILD_TAG=J13_ICONS"); } catch (Throwable t) {} }
+        if (!_buildTagLogged) { _buildTagLogged = true; try { Diag.log("CP_BUILD_TAG=J25_STOCK"); } catch (Throwable t) {} }
         try {
             long now = System.currentTimeMillis();
             ClusterConfig _cfg = ClusterConfig.get();
@@ -40,6 +40,7 @@ public final class StateProbe {
             ParamLogger.tick(_cfg);
             SlogKeyReader.tick(_cfg);
             VehicleStatesSub.tick();
+            CanReader.tick();
             RadioTextReader.tick();
             DtcClearer.tick(now);
             if (now - lastHbMs < 3000L) {
