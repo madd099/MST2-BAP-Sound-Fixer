@@ -25,12 +25,11 @@
 - **Загрузка своего конфига кнопкой «Загрузить конфиг...»**: читает старый `clusterpatcher.conf` или целый zip патча и подтягивает все строки, подписи, иконки и страницы. 
 - **Умное радио**: на радио при рекламе/пустом RDS в названии выводится частота вместо повтора станции; на SD/USB «Сейчас играет» не дублирует «Название трека», если оба на одном экране. До **3 страниц** по длинному нажатию кнопки руля (`mp_key=44`); «Не исполн.» при вынутом источнике; **RDS RadioText**; авто-сброс ошибок блока 5F один раз за загрузку (убирает «Навигация SEAT/VW/Skoda» на конвертированных юнитах).
 
-### Установка (кратко)
-1. Распакуйте **`mib-patch.zip`** из папки `release/` (или zip, собранный в `MST2BAPSoundFixer.exe` кнопкой «Собрать патч») в **корень USB-флешки с Toolbox**.
+### Установка
+1. Распакуйте **`mib-patch.zip`** собранный в `MST2BAPSoundFixer.exe` или готовый дефолтный из страницы релизов, в **корень USB-флешки с Toolbox**.
 2. В магнитоле: **MIB STD2 Toolbox → Tools → Run toolbox.sh script**.
 3. При экране **Install** не вынимайте флешку/SD и не жмите BACK — магнитола перезагрузится сама через 5 с.
-
-Полные описания релиза: `release/RELEASE_DESCRIPTION.md` (RU), `release/RELEASE_DESCRIPTION_EN.md` (EN), `release/RELEASE_DESCRIPTION_RU_EN.md` (RU+EN). Контрольные суммы — `release/SHA256SUMS.txt`.
+4. 
 
 > Инструмент проверен на одной конкретной связке (SEAT PQ35 + **MIB2 Composition Media** (прошивка `MST2_EU_SE_PQ_P0478T+ HMI от MST2_EU_SE_ZR_P0479T`).
 > Для других магнитол, прошивок или не-PQ приборок работа не гарантируется — на свой риск.
@@ -47,5 +46,3 @@
 - **Separate `Значок` (Icon), `Текст` (Text) and `Единицы измерения` (Units) checkboxes**; with `Текст` enabled the `Подп.1`/`Подп.2` field may be empty (no default label, value only), with `Текст` off — the default label; the units checkbox removes `°C`, `%`, `km` etc. without touching track names.
 - **Load your own config via «Загрузить конфиг...»**: reads an existing `clusterpatcher.conf` or a whole patch zip and restores all lines, labels, icons and pages.
 - **Smart radio**: on radio during ads or empty RDS the title line shows frequency instead of repeating the station name; on SD/USB «Сейчас играет» does not duplicate «Название трека» when both are on the same screen. Up to **3 pages** on long steering wheel button press (`mp_key=44`); «Не исполн.» when source is missing; **RDS RadioText**; automatic 5F fault-code clearing once per boot (removes the «SEAT/VW/Skoda Navigation» label on converted units).
-
-Release notes: `release/RELEASE_DESCRIPTION_EN.md` (English), `release/RELEASE_DESCRIPTION.md` (Russian), `release/RELEASE_DESCRIPTION_RU_EN.md` (both). Checksums: `release/SHA256SUMS.txt`.
